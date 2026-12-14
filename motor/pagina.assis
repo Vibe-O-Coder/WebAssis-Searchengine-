@@ -1,6 +1,7 @@
 namespace pagina;
 import "std/str.assis";
 import "termos.assis";
+import "radicais.assis";
 import "indice.assis";
 
 // Páginas HTDL 0.2 da WebAssis: a página inicial e a de resultados, com a
@@ -138,21 +139,21 @@ public safe fn janela(borrow texto:slice<byte>,posicao:int,minimo:int):termos::T
     return new termos::Trecho(ini,fim);
 }
 
-/// Se o termo achado está no título repetido, usa a próxima ocorrência
-/// depois dele (ou o começo do corpo, se não houver).
-safe fn alem_do_titulo(borrow consulta:slice<byte>,borrow texto:slice<byte>,posicao:int,minimo:int):int{
-    if(posicao>=minimo){return posicao;}
-    val o:termos::Trecho=termos::ocorrencia(consulta,texto,minimo,len(texto));
+/// Onde o trecho começa: na primeira palavra procurada depois do título
+/// repetido (ou no começo do corpo, se ela só aparece no título).
+safe fn primeira(borrow alvos:radicais::Alvos,borrow texto:slice<byte>,minimo:int):int{
+    val o:termos::Trecho=radicais::ocorrencia(alvos,texto,minimo,len(texto));
     if(o.inicio==o.fim){return minimo;}
     return o.inicio;
 }
 
-safe fn trecho(borrow mut out:String,borrow texto:slice<byte>,posicao:int,borrow consulta:slice<byte>,minimo:int):void{
-    val j:termos::Trecho=janela(texto,alem_do_titulo(consulta,texto,posicao,minimo),minimo);
+safe fn trecho(borrow mut out:String,borrow texto:slice<byte>,borrow alvos:radicais::Alvos,minimo:int):void{
+    val j:termos::Trecho=janela(texto,primeira(alvos,texto,minimo),minimo);
     if(j.inicio>minimo){out.push("… ");}
     let p:int=j.inicio;
     while(p<j.fim){
-        val o:termos::Trecho=termos::ocorrencia(consulta,texto,p,j.fim);
+        val o:termos::Trecho=radicais::ocorrencia(alvos,texto,p,j.fim);
+        // Até a palavra achada (ou o fim), incluindo o separador antes dela.
         escapar(out,slice_of(texto,p,o.inicio-p));
         if(o.inicio==o.fim){break;}
         out.push("<div type=\"strong\">");escapar(out,slice_of(texto,o.inicio,o.fim-o.inicio));out.push("</div>");
@@ -162,9 +163,9 @@ safe fn trecho(borrow mut out:String,borrow texto:slice<byte>,posicao:int,borrow
 }
 
 /// Texto do trecho de um resultado sem marcação (saída de terminal).
-public safe fn trecho_texto(borrow consulta:slice<byte>,borrow texto:slice<byte>,posicao:int,borrow titulo:slice<byte>):String{
+public safe fn trecho_texto(borrow alvos:radicais::Alvos,borrow texto:slice<byte>,borrow titulo:slice<byte>):String{
     val minimo:int=depois_do_titulo(texto,titulo);
-    val j:termos::Trecho=janela(texto,alem_do_titulo(consulta,texto,posicao,minimo),minimo);
+    val j:termos::Trecho=janela(texto,primeira(alvos,texto,minimo),minimo);
     let out:String=new String();
     if(j.inicio>minimo){out.push("… ");}
     out.push(slice_of(texto,j.inicio,j.fim-j.inicio));
@@ -202,10 +203,12 @@ public final class Resultados{
             self.out.push("”. Confira a grafia ou use menos palavras.</div>\n");
         }else if(busca.parcial()){
             self.out.push("      <div type=\"paragraph\" class=\"aviso\">Nenhuma página tem todas as palavras. Mostrando páginas com pelo menos uma delas.</div>\n");
+        }else if(busca.aproximada()){
+            self.out.push("      <div type=\"paragraph\" class=\"aviso\">Nenhuma página tem essas palavras exatas. Mostrando palavras parecidas.</div>\n");
         }
     }
     /// Acrescenta um resultado. texto é o texto extraído da página.
-    fn acrescentar(borrow mut self,borrow consulta:slice<byte>,borrow caminho:slice<byte>,borrow titulo:slice<byte>,borrow prefixo:slice<byte>,borrow texto:slice<byte>,posicao:int):void{
+    fn acrescentar(borrow mut self,borrow alvos:radicais::Alvos,borrow caminho:slice<byte>,borrow titulo:slice<byte>,borrow prefixo:slice<byte>,borrow texto:slice<byte>):void{
         self.mostrados++;
         self.out.push("      <div type=\"section\" class=\"resultado\">\n");
         self.out.push("        <div type=\"paragraph\" class=\"endereco\">");escapar(self.out,caminho);self.out.push("</div>\n");
@@ -220,7 +223,7 @@ public final class Resultados{
         self.out.push("</div>\n");
         if(len(texto)>0){
             self.out.push("        <div type=\"paragraph\" class=\"trecho\">");
-            trecho(self.out,texto,posicao,consulta,depois_do_titulo(texto,titulo));
+            trecho(self.out,texto,alvos,depois_do_titulo(texto,titulo));
             self.out.push("</div>\n");
         }
         self.out.push("      </div>\n");

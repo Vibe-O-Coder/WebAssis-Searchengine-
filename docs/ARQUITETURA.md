@@ -3,27 +3,49 @@
 Fase 6 do roadmap do ecossistema:
 busca bonita como o Google e privada como o DuckDuckGo.
 
-## O que existe (0.1)
+## O que existe (0.2)
 
 ```
-pasta/*.htdl ──corpus──▶ título + texto ──searchindex──▶ .webassis/indice.asix
-                                         └───────────▶ .webassis/catalogo.tsv
-consulta ──termos──▶ Index.query (todas; senão qualquer) ──▶ reordena (bônus de título)
-          ──pagina──▶ .webassis/busca.htdl + busca.fs ──▶ AssisBrowser
+pasta/*.htdl ──corpus──▶ título + texto ──radicais──▶ fluxo de radicais ──searchindex──▶ indice.asix
+                                                    ├─▶ frequencias.tsv (radical × página)
+                                                    ├─▶ vocabulario.tsv (páginas por radical, formas)
+                                                    └─▶ catalogo.tsv (caminho, título, palavras)
+consulta ──radicais──▶ grupos ──▶ Index.query (todas → parecidas → qualquer)
+          ──BM25 + título──▶ ordem ──pagina──▶ .webassis/busca.htdl + busca.fs ──▶ AssisBrowser
 ```
 
 - **Extração** (`motor/corpus.assis`): `htdl::load_catalog` + `htdlsearch::Page`
   da biblioteca padrão. Aceita HTDL 0.1 e 0.2. Texto visível do corpo (até
   16 KiB por página); título de `head/title` com espaços colapsados.
-- **Índice** (`std/searchindex`): índice invertido posicional com limites
-  fixos, snapshot ASIX 1 com checksum. Gravado em arquivo pendente, `fsync` e
-  troca atômica (`fs::rename`).
-- **Catálogo**: texto `webassis-catalogo 1`, uma linha `número TAB caminho TAB título`.
+- **Radicais** (`motor/radicais.assis`): cada palavra vira minúscula, perde o
+  acento das letras Latin-1 e passa por um redutor leve de português: plural
+  (`-ões`, `-ais`, `-res`, `-s`...), advérbio em `-mente`, sufixos comuns
+  (`-idade`, `-ação`, `-ador`, `-ado`, `-ivo`...) e vogal final. Palavras com
+  dígito ou letra fora de a..z ficam só normalizadas. A regra é a mesma na
+  indexação e na consulta; o objetivo é estabilidade, não morfologia completa.
+- **Índice** (`std/searchindex`): o texto da página vira um fluxo de radicais
+  separados por espaço e é isso que vai para o índice invertido (snapshot ASIX 1
+  com checksum). Todos os arquivos são gravados em arquivo pendente e trocados
+  de forma atômica (`fs::rename`); o catálogo vai por último.
+- **Catálogo**: `webassis-catalogo 2`, uma linha `número TAB caminho TAB título TAB palavras`.
   Números consecutivos a partir de 1, na ordem dos caminhos em bytes.
-- **Ranking**: frequência do índice + 8 pontos por termo distinto no título.
-  Empate: número menor primeiro (ordem estável).
-- **Trecho**: ~240 bytes em volta da primeira ocorrência, pulando o primeiro
-  cabeçalho quando ele repete o título; termos em `<div type="strong">`.
+  Catálogo `1` (WebAssis 0.1) é recusado com pedido de reindexar.
+- **Frequências**: `webassis-frequencias 1`, uma linha `número radical vezes radical vezes ...`.
+- **Vocabulário**: `webassis-vocabulario 1`, uma linha `radical TAB páginas TAB formas`,
+  com até 160 bytes de formas normalizadas (servem ao prefixo `palavra*`).
+- **Busca**: um grupo por palavra distinta da consulta (até 16). Etapa 1: todas
+  as palavras (`Index.query` modo 1; com prefixo, cada grupo é um OU de até 32
+  radicais e os grupos são cruzados). Etapa 2, só se a 1 não achar nada: cada
+  radical de 4+ bytes ganha os radicais do vocabulário que começam com ele, com
+  peso 0,7 (`privado`→`priv` acha `privac`). Etapa 3, só se a 2 não achar
+  nada e houver 2+ palavras: qualquer grupo. O índice aceita 16 termos por
+  consulta, então grupos grandes viram várias consultas.
+- **Ranking**: BM25 (k1 = 1,2; b = 0,75) com idf `ln(1 + (N − df + 0,5)/(df + 0,5))`
+  e tamanho da página em palavras; por grupo vale o melhor radical. Palavra da
+  consulta no título soma 1,5 × idf. Empate: número menor primeiro.
+- **Trecho**: ~240 bytes em volta da primeira palavra cujo radical casou,
+  pulando o primeiro cabeçalho quando ele repete o título; as palavras que
+  casaram, na forma da página, vão em `<div type="strong">`.
 - **Páginas**: HTDL 0.2, sem scripts. Só links relativos com `[A-Za-z0-9._/-]`;
   outros caminhos aparecem sem link (o HTDL recusa espaço em `href`).
 
@@ -32,8 +54,17 @@ consulta ──termos──▶ Index.query (todas; senão qualquer) ──▶ re
 - O AssisBrowser ainda desenha trechos em linha (`strong`, `link` dentro de
   parágrafo) como texto comum e não mostra o valor da caixa de busca. Quando o
   texto em linha chegar ao pintor, o destaque aparece sem mudar a WebAssis.
-- Busca de prefixo, correção de grafia, sinônimos e radicais (plural, gênero)
-  não existem: `privado` não acha `privacidade`.
+- Correção de grafia e sinônimos não existem. O redutor junta algumas
+  palavras diferentes (`paginação` e `página` viram `pagin`) e separa algumas
+  parecidas (`pães` vira `pae`, `pão` vira `pao`).
+- Palavras parecidas só entram quando a busca exata não acha nada: `privado`
+  acha `privacidade` num corpus sem `privado`. Para pedir de propósito, use
+  `priv*`.
+- O cruzamento de grupos com prefixo usa até 256 páginas por consulta ao
+  índice (o limite do `std/searchindex`); em corpus grande, um prefixo muito
+  comum pode deixar páginas de fora.
+- Cabeçalhos e texto de links ainda não têm peso próprio: o `std/htdlsearch`
+  entrega o texto do corpo sem estrutura.
 - O índice é refeito inteiro a cada `indexar`; `apply` incremental do exemplo
   71 do AssisScript ainda não é usado.
 
@@ -45,8 +76,9 @@ consulta ──termos──▶ Index.query (todas; senão qualquer) ──▶ re
 2. **Integração no AssisBrowser**: barra de endereço com busca padrão
    WebAssis (Google e DuckDuckGo como opções explícitas, sem fallback
    silencioso, doc 08 dos rascunhos HTDL), formulário de busca funcionando.
-3. **Relevância**: radicais em português, prefixo, BM25 no lugar da frequência
-   bruta, peso para cabeçalhos e texto de links.
+3. **Relevância**: radicais, prefixo e BM25 vieram na 0.2. Falta peso para
+   cabeçalhos e texto de links, busca de frase (`"..."`, modo 3 do índice) e
+   correção de grafia.
 4. **Rastreador** (`std/crawlfrontier`, `std/robots`): seguir links entre
    páginas HTDL respeitando robots, com limites por domínio. Depende da camada
    de rede do navegador (fase 4 do roadmap).

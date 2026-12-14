@@ -1,8 +1,9 @@
 namespace termos;
 
-// Termos de uma consulta e onde eles aparecem num texto. Segue a análise do
-// std/searchindex: palavras separadas por pontuação e espaços ASCII e pela
-// pontuação Unicode comum; caixa ignorada em ASCII e nas letras Latin-1.
+// Palavras de um texto ou de uma consulta. Os separadores cobrem os do
+// std/searchindex (pontuação e espaços ASCII, pontuação Unicode comum), para
+// que cada palavra vire um único termo no índice. Caixa e acentos ficam com
+// motor/radicais.assis.
 
 public const MAX_TERMOS:int=16;
 
@@ -30,14 +31,11 @@ public pure fn separador(cp:int):bool{
     if(cp==0xD7 || cp==0xF7){return true;}
     if(cp>=0x2000 && cp<=0x206F){return true;}
     if(cp==0x3000 || cp==0xFEFF){return true;}
+    // Também separam palavras no std/searchindex (NEL, espaço ogham, pontuação CJK).
+    if(cp==0x85 || cp==0x1680 || (cp>=0x3001 && cp<=0x3011)){return true;}
     return false;
 }
 safe fn separador_em(borrow s:slice<byte>,i:int):bool{return separador(codigo_em(s,i));}
-safe fn inicio_anterior(borrow s:slice<byte>,i:int):int{
-    let j:int=i-1;
-    while(j>0 && (int(s[j])&0xC0)==0x80){j--;}
-    return j;
-}
 
 /// Próximo termo de consulta a partir de cursor; fim==inicio quando acabou.
 public safe fn proximo(borrow consulta:slice<byte>,cursor:int):Trecho{
@@ -58,70 +56,4 @@ public safe fn contar(borrow consulta:slice<byte>):int{
         n++;c=t.fim;
     }
     return n;
-}
-
-pure fn dobrar_ascii(c:byte):byte{if(c>='A' && c<='Z'){return byte(int(c)+32);}return c;}
-
-/// texto[pos..] começa com termo, ignorando caixa (ASCII e Latin-1 C3 xx).
-safe fn igual_em(borrow texto:slice<byte>,pos:int,borrow termo:slice<byte>):bool{
-    if(pos+len(termo)>len(texto)){return false;}
-    for(let k:int=0;k<len(termo);k++){
-        let a:byte=texto[pos+k];let b:byte=termo[k];
-        if(k>0 && texto[pos+k-1]==0xC3){
-            if(int(a)>=0x80 && int(a)<=0x9E && a!=0x97){a=byte(int(a)+32);}
-            if(int(b)>=0x80 && int(b)<=0x9E && b!=0x97){b=byte(int(b)+32);}
-        }else{a=dobrar_ascii(a);b=dobrar_ascii(b);}
-        if(a!=b){return false;}
-    }
-    return true;
-}
-
-/// termo aparece como palavra inteira em texto na posição pos.
-safe fn palavra_em(borrow texto:slice<byte>,pos:int,borrow termo:slice<byte>):bool{
-    if(!igual_em(texto,pos,termo)){return false;}
-    if(pos>0 && !separador_em(texto,inicio_anterior(texto,pos))){return false;}
-    val fim:int=pos+len(termo);
-    if(fim<len(texto) && !separador_em(texto,fim)){return false;}
-    return true;
-}
-
-/// Quantos termos distintos da consulta aparecem como palavra em texto.
-public safe fn no_texto(borrow consulta:slice<byte>,borrow texto:slice<byte>):int{
-    let achados:int=0;let c:int=0;let n:int=0;
-    while(n<MAX_TERMOS){
-        val t:Trecho=proximo(consulta,c);
-        if(t.inicio==t.fim){break;}
-        n++;c=t.fim;
-        borrow termo:slice<byte>=slice_of(consulta,t.inicio,t.fim-t.inicio);
-        // Termo repetido na consulta conta uma vez.
-        let repetido:bool=false;let c2:int=0;
-        while(c2<t.inicio){
-            val u:Trecho=proximo(consulta,c2);
-            if(u.inicio>=t.inicio){break;}
-            if(u.fim-u.inicio==len(termo) && igual_em(consulta,u.inicio,termo)){repetido=true;break;}
-            c2=u.fim;
-        }
-        if(repetido){continue;}
-        for(let p:int=0;p+len(termo)<=len(texto);p++){
-            if(palavra_em(texto,p,termo)){achados++;break;}
-        }
-    }
-    return achados;
-}
-
-/// Próxima ocorrência, em texto[de..ate), de qualquer termo da consulta como
-/// palavra inteira. inicio==fim quando não há mais.
-public safe fn ocorrencia(borrow consulta:slice<byte>,borrow texto:slice<byte>,de:int,ate:int):Trecho{
-    for(let p:int=de;p<ate && p<len(texto);p++){
-        if((int(texto[p])&0xC0)==0x80){continue;}
-        let c:int=0;let n:int=0;
-        while(n<MAX_TERMOS){
-            val t:Trecho=proximo(consulta,c);
-            if(t.inicio==t.fim){break;}
-            n++;c=t.fim;
-            val tam:int=t.fim-t.inicio;
-            if(p+tam<=ate && palavra_em(texto,p,slice_of(consulta,t.inicio,tam))){return new Trecho(p,p+tam);}
-        }
-    }
-    return new Trecho(ate,ate);
 }

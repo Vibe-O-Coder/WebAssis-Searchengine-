@@ -5,8 +5,9 @@ os resultados numa página HTDL + **FluxStyle** que abre no
 [AssisBrowser](https://github.com/Vibe-O-Coder/AssisBrowser). É escrita em
 AssisScript. A meta: bonita como o Google, privada como o DuckDuckGo.
 
-> **Estado: 0.1.0.** Busca local: indexa as páginas `.htdl` de uma pasta do
+> **Estado: 0.2.0.** Busca local: indexa as páginas `.htdl` de uma pasta do
 > seu computador e responde consultas no terminal e numa página de resultados.
+> A 0.2 trouxe radicais em português, busca por prefixo e ordem por BM25.
 > Ainda sem servidor, sem rastreador da web e sem integração com a barra do
 > navegador. O plano está em [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
 
@@ -34,6 +35,7 @@ python3 tools/construir.py --windows                     # gera webassis.exe
 ./webassis indexar exemplos/corpus                       # cria exemplos/corpus/.webassis/
 ./webassis buscar exemplos/corpus "navegador privado"    # terminal + .webassis/busca.htdl
 ./webassis buscar exemplos/corpus "pão de queijo" --texto
+./webassis buscar exemplos/corpus "privaci*" --texto     # prefixo
 ./webassis buscar exemplos/corpus htdl --pagina 2
 ./webassis inicio exemplos/corpus                        # .webassis/inicio.htdl
 assisbrowser exemplos/corpus/.webassis/busca.htdl --janela
@@ -43,11 +45,20 @@ assisbrowser exemplos/corpus/.webassis/busca.htdl --janela
 pulando nomes que começam com `.`. Página HTDL inválida é ignorada com aviso.
 Cada `indexar` refaz o índice e o publica com troca atômica.
 
-`buscar` procura páginas com todas as palavras. Se nenhuma tiver todas, mostra
-as que têm pelo menos uma e avisa. Maiúsculas e minúsculas são iguais, inclusive
-em letras acentuadas Latin-1 (`PÃO` acha `pão`). A ordem vem da frequência dos
-termos no texto e de um bônus para cada termo que aparece no título. São 10
-resultados por página, até 256 no total.
+`buscar` compara radicais, não palavras exatas: plural, gênero, maiúsculas e
+acentos Latin-1 não importam (`navegadores` acha `navegador`, `cafe` acha
+`Café`, `PÃO` acha `pão`). A busca vai em até três etapas:
+
+1. páginas com todas as palavras;
+2. se nenhuma tiver, palavras parecidas, cujo radical começa com o digitado
+   (`privado` acha `privacidade`), com aviso;
+3. se ainda nada, páginas com pelo menos uma palavra, com aviso.
+
+`palavra*` pede prefixo de propósito: `privaci*` acha `privacidade` e
+`Privacidade`. A ordem é BM25 (palavra rara pesa mais, página curta pesa mais
+que longa com o mesmo número de ocorrências) com peso extra para palavra no
+título. O trecho destaca as palavras que casaram, na forma em que estão na
+página. São 10 resultados por página, até 256 no total.
 
 ## Organização
 
@@ -55,16 +66,21 @@ resultados por página, até 256 no total.
 | --- | --- |
 | `webassis.assis` | programa: comandos `indexar`, `buscar`, `inicio` |
 | `motor/corpus.assis` | lista as páginas `.htdl` e extrai título e texto (`std/htdlsearch`) |
-| `motor/indice.assis` | índice (`std/searchindex`, formato ASIX 1), catálogo e busca |
-| `motor/termos.assis` | termos da consulta, caixa, onde aparecem no texto |
+| `motor/indice.assis` | índice (`std/searchindex`, formato ASIX 1), catálogo, vocabulário, busca e BM25 |
+| `motor/radicais.assis` | minúsculas, acentos e radicais em português; acha as palavras no trecho |
+| `motor/termos.assis` | separa as palavras de um texto ou consulta |
 | `motor/pagina.assis` | páginas HTDL 0.2 de início e de resultados e a folha FluxStyle |
 | `exemplos/corpus/` | pequena web de exemplo |
 | `tools/construir.py` | compila com o `ASSIS_PATH` certo |
 | `tests/test-webassis.py` | testes ponta a ponta |
 
-Os dados ficam em `<pasta>/.webassis/`: `indice.asix` (índice invertido),
-`catalogo.tsv` (número, caminho e título de cada página) e as páginas geradas
-`inicio.htdl`/`busca.htdl` com as folhas `inicio.fs`/`busca.fs`.
+Os dados ficam em `<pasta>/.webassis/`: `indice.asix` (índice invertido dos
+radicais), `catalogo.tsv` (número, caminho, título e tamanho em palavras de cada
+página), `frequencias.tsv` (quantas vezes cada radical aparece em cada página),
+`vocabulario.tsv` (em quantas páginas cada radical aparece e as palavras que
+viraram esse radical) e as páginas geradas `inicio.htdl`/`busca.htdl` com as
+folhas `inicio.fs`/`busca.fs`. Um índice da 0.1 é recusado com o pedido de
+rodar `indexar` de novo.
 
 ## Testes
 
