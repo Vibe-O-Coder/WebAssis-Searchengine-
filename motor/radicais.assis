@@ -1,0 +1,187 @@
+namespace radicais;
+import "std/str.assis";
+import "std/collections.assis";
+import "termos.assis";
+
+// Radicais em português. Cada palavra do corpus e da consulta passa por
+// normalizar (minúsculas, sem acento nas letras Latin-1) e por reduzir
+// (plural, advérbio em -mente, sufixos comuns e vogal final). O índice guarda
+// só radicais, então "navegadores", "navegador" e "navegação" viram "naveg".
+// A regra é a mesma dos dois lados: o que importa é ser estável, não ser
+// uma análise morfológica completa.
+
+/// Bytes considerados de uma palavra; o resto é cortado em fronteira UTF-8.
+public const MAX_PALAVRA:int=64;
+/// Mínimo de bytes que um radical guarda antes de um sufixo derivacional.
+const RESTO:int=3;
+
+/// Letra base (ASCII minúscula) da letra Latin-1 U+00C0..U+00FF cujo
+/// segundo byte UTF-8 é b, ou 0 se ela não tem forma sem acento.
+pure fn base_latin1(b:int):int{
+    val cp:int=0xC0+(b&0x3F);
+    val m:int=cp|0x20;
+    if(m>=0xE0 && m<=0xE5){return 'a';}
+    if(m==0xE7){return 'c';}
+    if(m>=0xE8 && m<=0xEB){return 'e';}
+    if(m>=0xEC && m<=0xEF){return 'i';}
+    if(m==0xF1){return 'n';}
+    if((m>=0xF2 && m<=0xF6) || m==0xF8){return 'o';}
+    if(m>=0xF9 && m<=0xFC){return 'u';}
+    if(m==0xFD || cp==0xFF){return 'y';}
+    return 0;
+}
+
+/// Escreve em buf a palavra em minúsculas e sem acentos Latin-1. Devolve o
+/// tamanho escrito (até MAX_PALAVRA, sem cortar caractere).
+public safe fn normalizar(borrow palavra:slice<byte>,borrow mut buf:*byte):int{
+    let n:int=0;
+    let i:int=0;
+    while(i<len(palavra) && n<len(buf)){
+        val c:int=int(palavra[i]);
+        if(c<128){
+            if(c>='A' && c<='Z'){buf[n]=byte(c+32);}else{buf[n]=byte(c);}
+            n++;i++;continue;
+        }
+        if(c==0xC3 && i+1<len(palavra)){
+            val b:int=int(palavra[i+1]);
+            val letra:int=base_latin1(b);
+            if(letra!=0){buf[n]=byte(letra);n++;i+=2;continue;}
+            if(n+2>len(buf)){break;}
+            buf[n]=byte(c);
+            if(b>=0x80 && b<=0x9E && b!=0x97){buf[n+1]=byte(b+32);}else{buf[n+1]=byte(b);}
+            n+=2;i+=2;continue;
+        }
+        let tam:int=1;
+        if(c>=0xC0 && c<0xE0){tam=2;}else if(c>=0xE0 && c<0xF0){tam=3;}else if(c>=0xF0){tam=4;}
+        if(i+tam>len(palavra)){tam=len(palavra)-i;}
+        if(n+tam>len(buf)){break;}
+        for(let k:int=0;k<tam;k++){buf[n+k]=palavra[i+k];}
+        n+=tam;i+=tam;
+    }
+    return n;
+}
+
+safe fn termina(borrow b:*byte,n:int,borrow s:slice<byte>):bool{
+    if(len(s)>n){return false;}
+    for(let i:int=0;i<len(s);i++){if(b[n-len(s)+i]!=s[i]){return false;}}
+    return true;
+}
+
+/// Troca o sufixo s por novo se sobrarem pelo menos resto bytes antes dele.
+/// Devolve o novo tamanho ou -1.
+safe fn troca(borrow mut b:*byte,n:int,borrow s:slice<byte>,borrow novo:slice<byte>,resto:int):int{
+    if(!termina(b,n,s) || n-len(s)<resto){return -1;}
+    val base:int=n-len(s);
+    for(let i:int=0;i<len(novo);i++){b[base+i]=novo[i];}
+    return base+len(novo);
+}
+
+safe fn so_letras(borrow b:*byte,n:int):bool{
+    for(let i:int=0;i<n;i++){if(b[i]<'a' || b[i]>'z'){return false;}}
+    return n>0;
+}
+
+safe fn singular(borrow mut b:*byte,n:int):int{
+    if(n<4 || b[n-1]!='s'){return n;}
+    let r:int=troca(b,n,utf8("oes"),utf8("ao"),2);if(r>=0){return r;}
+    r=troca(b,n,utf8("aes"),utf8("ao"),2);if(r>=0){return r;}
+    r=troca(b,n,utf8("ais"),utf8("al"),2);if(r>=0){return r;}
+    r=troca(b,n,utf8("eis"),utf8("el"),2);if(r>=0){return r;}
+    r=troca(b,n,utf8("ois"),utf8("ol"),2);if(r>=0){return r;}
+    r=troca(b,n,utf8("ns"),utf8("m"),2);if(r>=0){return r;}
+    r=troca(b,n,utf8("res"),utf8("r"),2);if(r>=0){return r;}
+    r=troca(b,n,utf8("zes"),utf8("z"),2);if(r>=0){return r;}
+    r=troca(b,n,utf8("ses"),utf8("s"),2);if(r>=0){return r;}
+    if(b[n-2]=='s'){return n;}
+    return n-1;
+}
+
+safe fn sem_sufixo(borrow mut b:*byte,n:int):int{
+    let r:int=troca(b,n,utf8("amento"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("imento"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("idade"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("ancia"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("encia"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("adora"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("acao"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("icao"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("ucao"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("ismo"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("ista"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("avel"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("ivel"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("ador"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("edor"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("idor"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("ado"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("ada"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("ido"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("ida"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("oso"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("osa"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("ivo"),utf8(""),RESTO);if(r>=0){return r;}
+    r=troca(b,n,utf8("iva"),utf8(""),RESTO);if(r>=0){return r;}
+    return n;
+}
+
+/// Reduz em buf[0..n) uma palavra já normalizada ao radical; só mexe em
+/// palavras feitas de letras a..z. Devolve o novo tamanho.
+public safe fn reduzir(borrow mut b:*byte,n:int):int{
+    if(!so_letras(b,n)){return n;}
+    let m:int=singular(b,n);
+    val sem_mente:int=troca(b,m,utf8("mente"),utf8(""),4);
+    if(sem_mente>=0){m=sem_mente;}
+    m=sem_sufixo(b,m);
+    if(m>3 && (b[m-1]=='a' || b[m-1]=='e' || b[m-1]=='o')){m--;}
+    return m;
+}
+
+/// Acrescenta em out o radical da palavra.
+public safe fn radical(borrow palavra:slice<byte>,borrow mut out:String):void{
+    own buf:*byte=alloc<byte>(MAX_PALAVRA);
+    val normal:int=normalizar(palavra,buf);
+    val n:int=reduzir(buf,normal);
+    out.push(slice_of(buf,0,n));
+}
+
+/// Radical da palavra como String nova.
+public safe fn radical_de(borrow palavra:slice<byte>):String{
+    let s:String=new String();
+    radical(palavra,s);
+    return s;
+}
+
+/// Acrescenta em out a forma normalizada (sem reduzir) da palavra.
+public safe fn forma(borrow palavra:slice<byte>,borrow mut out:String):void{
+    own buf:*byte=alloc<byte>(MAX_PALAVRA);
+    val n:int=normalizar(palavra,buf);
+    out.push(slice_of(buf,0,n));
+}
+
+/// Radicais procurados numa busca: servem para achar e destacar as palavras
+/// do texto da página que casaram com a consulta.
+public final class Alvos{
+    private own radicais:collections::StringSet;
+    fn init(borrow mut self):void{self.radicais=new collections::StringSet();}
+    fn incluir(borrow mut self,borrow r:slice<byte>):void{self.radicais.add(r);}
+    fn tamanho(borrow self):int{return self.radicais.size();}
+    fn tem(borrow self,borrow r:slice<byte>):bool{return self.radicais.has(r);}
+    /// A palavra casa com algum radical procurado.
+    fn casa(borrow self,borrow palavra:slice<byte>):bool{
+        let r:String=radical_de(palavra);
+        return self.radicais.has(r.as_slice());
+    }
+}
+
+/// Primeira palavra de texto[de..ate) cujo radical está em alvos.
+/// inicio==fim==ate quando não há.
+public safe fn ocorrencia(borrow alvos:Alvos,borrow texto:slice<byte>,de:int,ate:int):termos::Trecho{
+    let c:int=de;
+    while(c<ate && c<len(texto)){
+        val t:termos::Trecho=termos::proximo(texto,c);
+        if(t.inicio==t.fim || t.fim>ate){break;}
+        if(alvos.casa(slice_of(texto,t.inicio,t.fim-t.inicio))){return t;}
+        c=t.fim;
+    }
+    return new termos::Trecho(ate,ate);
+}

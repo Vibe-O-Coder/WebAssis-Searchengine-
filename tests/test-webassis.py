@@ -65,11 +65,21 @@ class Corpus(unittest.TestCase):
         saida = rodar('indexar', self.corpus)
         self.assertIn('Indexadas 9 páginas', saida)
         linhas = self.dados('catalogo.tsv').read_text(encoding='utf-8').splitlines()
-        self.assertEqual(linhas[0], 'webassis-catalogo 1')
+        self.assertEqual(linhas[0], 'webassis-catalogo 2')
         caminhos = [l.split('\t')[1] for l in linhas[1:]]
         self.assertEqual(caminhos, sorted(caminhos, key=lambda c: c.encode()))
-        self.assertIn('2\tlinguagens/assisscript.htdl\tAssisScript, a linguagem do ecossistema', linhas)
+        linha = next(l for l in linhas if l.startswith('2\t'))
+        numero, caminho, titulo, palavras = linha.split('\t')
+        self.assertEqual((caminho, titulo), ('linguagens/assisscript.htdl', 'AssisScript, a linguagem do ecossistema'))
+        self.assertGreater(int(palavras), 20)
         self.assertTrue(self.dados('indice.asix').read_bytes().startswith(b'ASIX'))
+        freq = self.dados('frequencias.tsv').read_text(encoding='utf-8').splitlines()
+        self.assertEqual(freq[0], 'webassis-frequencias 1')
+        self.assertEqual([l.split(' ')[0] for l in freq[1:]], [str(i) for i in range(1, 10)])
+        vocab = self.dados('vocabulario.tsv').read_text(encoding='utf-8').splitlines()
+        self.assertEqual(vocab[0], 'webassis-vocabulario 1')
+        naveg = next(l for l in vocab if l.startswith('naveg\t')).split('\t')
+        self.assertIn('navegador', naveg[2].split(' '))
 
     def test_busca_com_todas_as_palavras(self):
         rodar('indexar', self.corpus)
@@ -154,15 +164,15 @@ class Corpus(unittest.TestCase):
 
     def test_paginacao(self):
         for i in range(23):
-            (self.corpus / f'extra-{i:02d}.htdl').write_text(pagina(f'Extra {i}', f'paginacao numero {i}.'), encoding='utf-8')
+            (self.corpus / f'extra-{i:02d}.htdl').write_text(pagina(f'Extra {i}', f'jabuticaba numero {i}.'), encoding='utf-8')
         rodar('indexar', self.corpus)
-        saida = rodar('buscar', self.corpus, 'paginacao', '--pagina', 3, '--texto')
+        saida = rodar('buscar', self.corpus, 'jabuticaba', '--pagina', 3, '--texto')
         self.assertIn('23 resultado(s), página 3 de 3', saida)
         self.assertIn('21. Extra', saida)
         self.assertNotIn('20. Extra', saida)
-        saida = rodar('buscar', self.corpus, 'paginacao', '--pagina', 9, '--texto')
+        saida = rodar('buscar', self.corpus, 'jabuticaba', '--pagina', 9, '--texto')
         self.assertIn('página 3 de 3', saida)
-        rodar('buscar', self.corpus, 'paginacao', '--pagina', 2)
+        rodar('buscar', self.corpus, 'jabuticaba', '--pagina', 2)
         fonte = self.dados('busca.htdl').read_text(encoding='utf-8')
         self.assertIn('página 2 de 3', fonte)
         self.assertIn('[2]', fonte)
@@ -192,9 +202,76 @@ class Corpus(unittest.TestCase):
         rodar('indexar', self.corpus)
         rodar('buscar', self.corpus, 'segredo', '--texto')
         rodar('buscar', self.corpus, 'queijo', '--texto')
-        self.assertEqual(sorted(p.name for p in self.dados().iterdir()), ['catalogo.tsv', 'indice.asix'])
+        self.assertEqual(sorted(p.name for p in self.dados().iterdir()),
+                         ['catalogo.tsv', 'frequencias.tsv', 'indice.asix', 'vocabulario.tsv'])
         for arquivo in self.dados().iterdir():
             self.assertNotIn(b'segredo', arquivo.read_bytes())
+
+    def test_plural_e_genero_viram_o_mesmo_radical(self):
+        rodar('indexar', self.corpus)
+        saida = rodar('buscar', self.corpus, 'navegadores', '--texto')
+        self.assertIn('1. AssisBrowser, o navegador privado', saida)
+        self.assertNotIn('parecidas', saida)
+        self.assertIn('1. AssisBrowser, o navegador privado', rodar('buscar', self.corpus, 'navegação privada', '--texto'))
+        self.assertIn('1. Bem-vindo à web HTDL', rodar('buscar', self.corpus, 'receita', '--texto'))
+
+    def test_acentos_nao_importam(self):
+        rodar('indexar', self.corpus)
+        self.assertIn('1. Café coado no filtro de pano', rodar('buscar', self.corpus, 'cafe', '--texto'))
+        self.assertIn('1. Pão de queijo mineiro', rodar('buscar', self.corpus, 'pao de queijo', '--texto'))
+
+    def test_destaca_a_palavra_flexionada(self):
+        rodar('indexar', self.corpus)
+        rodar('buscar', self.corpus, 'navegadores')
+        fonte = self.dados('busca.htdl').read_text(encoding='utf-8')
+        self.assertIn('<div type="strong">navegador</div>', fonte)
+        self.assertEqual(validar(self.dados('busca.htdl')), (0, ''))
+
+    def test_palavras_parecidas_quando_nao_ha_exata(self):
+        (self.corpus / 'navegador.htdl').unlink()
+        rodar('indexar', self.corpus)
+        saida = rodar('buscar', self.corpus, 'privado', '--texto')
+        self.assertIn('palavras parecidas', saida)
+        self.assertIn('1. Como a WebAssis protege sua privacidade', saida)
+        rodar('buscar', self.corpus, 'privado')
+        fonte = self.dados('busca.htdl').read_text(encoding='utf-8')
+        self.assertIn('Mostrando palavras parecidas', fonte)
+        self.assertEqual(validar(self.dados('busca.htdl')), (0, ''))
+
+    def test_prefixo_com_asterisco(self):
+        rodar('indexar', self.corpus)
+        saida = rodar('buscar', self.corpus, 'privaci*', '--texto')
+        self.assertIn('2 resultado(s)', saida)
+        self.assertIn('1. Como a WebAssis protege sua privacidade', saida)
+        self.assertIn('navegador.htdl', saida)
+        self.assertIn('Nenhum resultado', rodar('buscar', self.corpus, 'privaci', '--texto'))
+        rodar('buscar', self.corpus, 'privaci*')
+        fonte = self.dados('busca.htdl').read_text(encoding='utf-8')
+        self.assertIn('<div type="strong">Privacidade</div>', fonte)
+        self.assertEqual(validar(self.dados('busca.htdl')), (0, ''))
+
+    def test_bm25_prefere_pagina_curta(self):
+        (self.corpus / 'longa.htdl').write_text(
+            pagina('Página longa', 'O ipê floresce. ' + 'texto de enchimento sem nada especial. ' * 40), encoding='utf-8')
+        (self.corpus / 'curta.htdl').write_text(pagina('Página curta', 'O ipê floresce.'), encoding='utf-8')
+        rodar('indexar', self.corpus)
+        saida = rodar('buscar', self.corpus, 'ipê', '--texto')
+        self.assertLess(saida.index('Página curta'), saida.index('Página longa'))
+
+    def test_bm25_palavra_rara_pesa_mais(self):
+        for i in range(5):
+            (self.corpus / f'comum-{i}.htdl').write_text(pagina(f'Comum {i}', 'Um céu azul sobre a serra.'), encoding='utf-8')
+        (self.corpus / 'rara.htdl').write_text(pagina('Rara', 'Um girassol sobre a serra.'), encoding='utf-8')
+        rodar('indexar', self.corpus)
+        saida = rodar('buscar', self.corpus, 'azul girassol', '--texto')
+        self.assertIn('pelo menos uma', saida)
+        self.assertIn('1. Rara', saida)
+
+    def test_indice_de_versao_anterior(self):
+        rodar('indexar', self.corpus)
+        catalogo = self.dados('catalogo.tsv')
+        catalogo.write_text('webassis-catalogo 1\n1\tindex.htdl\tBem-vindo\n', encoding='utf-8')
+        self.assertIn('versão anterior', rodar('buscar', self.corpus, 'htdl', codigo=1))
 
     def test_ajuda(self):
         self.assertIn('webassis indexar', rodar('--ajuda'))
