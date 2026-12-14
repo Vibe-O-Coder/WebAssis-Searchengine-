@@ -432,9 +432,11 @@ pure fn antes(a:Resultado,b:Resultado):bool{
 }
 
 /// Busca no índice de raiz, em até três etapas:
-///  1. todas as palavras da consulta (pelo radical; "palavra*" vale como prefixo);
+///  1. todas as palavras da consulta (pelo radical; "palavra*" vale como prefixo;
+///     "frase entre aspas" exige as palavras seguidas, nessa ordem);
 ///  2. se nada aparecer, aceita radicais parecidos ("privado" acha "privacidade");
 ///  3. se ainda nada, aceita qualquer palavra e marca a busca como parcial.
+/// Páginas com uma palavra excluída ("-palavra") saem em todas as etapas.
 /// As páginas achadas são ordenadas por BM25, com peso extra para o título.
 public final class Busca{
     private own catalogo:Catalogo;
@@ -444,11 +446,19 @@ public final class Busca{
     private let codigo:int;
     private let qualquer:bool;
     private let parecida:bool;
-    // Grupos: um por palavra distinta da consulta.
+    // Grupos: um por palavra distinta da consulta ou por frase entre aspas.
+    // Numa frase, g_radical guarda os radicais separados por espaço.
     private own g_radical:Array<String>;
     private own g_forma:Array<String>;
     private own g_prefixo:*bool;
+    private own g_frase:*bool;
+    private own g_exato:*bool;
     private let n_grupos:int;
+    // Frases: páginas que têm cada uma (g_df) e quantas vezes (g_tf[g*(N+1)+página]).
+    private own g_df:*int;
+    private own g_tf:*int;
+    // Radicais excluídos com "-palavra".
+    private own x_radical:Array<String>;
     // Entradas: radicais procurados, cada um num grupo.
     private own e_radical:Array<String>;
     private own e_grupo:*int;
@@ -461,13 +471,21 @@ public final class Busca{
         self.alvos_busca=new radicais::Alvos();
         self.g_radical=new Array<String>();self.g_forma=new Array<String>();
         self.g_prefixo=alloc<bool>(termos::MAX_TERMOS);
+        self.g_frase=alloc<bool>(termos::MAX_TERMOS);
+        self.g_exato=alloc<bool>(termos::MAX_TERMOS);
+        self.g_df=alloc<int>(termos::MAX_TERMOS);
+        self.g_tf=alloc<int>(1);
+        self.x_radical=new Array<String>();
         self.e_radical=new Array<String>();
         self.e_grupo=alloc<int>(MAX_ENTRADAS);self.e_peso=alloc<int>(MAX_ENTRADAS);self.e_paginas=alloc<int>(MAX_ENTRADAS);
         self.catalogo=new Catalogo(raiz);
         if(self.catalogo.status()!=OK){self.codigo=self.catalogo.status();return;}
-        if(termos::contar(consulta)==0 || len(consulta)>2048 || unicode::error(consulta)>=0){self.codigo=CONSULTA_INVALIDA;return;}
+        if(len(consulta)==0 || len(consulta)>2048 || unicode::error(consulta)>=0){self.codigo=CONSULTA_INVALIDA;return;}
         own lex:Lexico=new Lexico(raiz);
         if(lex.status()!=OK){self.codigo=lex.status();return;}
+        val paginas:int=self.catalogo.tamanho();
+        own freq:Frequencias=new Frequencias(raiz,paginas);
+        if(freq.status()!=OK){self.codigo=freq.status();return;}
         own idx:searchindex::Index=searchindex::local_index();
         if(idx==null || !idx.is_open()){self.codigo=SEM_MEMORIA;return;}
         let arquivo:String=arquivo_dados(raiz,utf8("indice.asix"));
@@ -478,11 +496,16 @@ public final class Busca{
         if(lido!=0){self.codigo=INDICE_INVALIDO;return;}
         self.montar_grupos(consulta);
         if(self.n_grupos==0){self.codigo=CONSULTA_INVALIDA;return;}
-        own docs:*bool=alloc<bool>(self.catalogo.tamanho()+1);
+        own docs:*bool=alloc<bool>(paginas+1);
         // Etapa 1: todas as palavras.
-        let prefixos:bool=false;
+        let cruzado:bool=false;
+        self.g_tf=alloc<int>(self.n_grupos*(paginas+1));
         for(let g:int=0;g<self.n_grupos;g++){
-            if(self.g_prefixo[g]){prefixos=true;self.expandir(lex,g,false);}
+            if(self.g_frase[g]){
+                cruzado=true;
+                val achadas:int=self.frase(idx,g,paginas);
+                if(achadas<0){self.codigo=INDICE_INVALIDO;return;}
+            }else if(self.g_prefixo[g]){cruzado=true;self.expandir(lex,g,false);}
             else{
                 let r:String=self.g_radical.get(g).copy();
                 val p:int=lex.paginas(r.as_slice());
@@ -491,23 +514,26 @@ public final class Busca{
         }
         let n:int=0;
         if(self.todos_os_grupos()){
-            if(prefixos){n=self.cruzar(idx,docs,false);}
+            if(cruzado){n=self.cruzar(idx,docs,false);}
             else{n=self.todas(idx,docs);}
+            if(n>0){n=self.excluir(freq,docs);}
         }
         // Etapa 2: radicais parecidos.
         if(n==0){
             let novos:int=0;
             for(let g:int=0;g<self.n_grupos;g++){
-                if(!self.g_prefixo[g] && self.g_radical.get(g).size()>=4){novos+=self.expandir(lex,g,true);}
+                if(!self.g_prefixo[g] && !self.g_exato[g] && self.g_radical.get(g).size()>=4){novos+=self.expandir(lex,g,true);}
             }
             if(novos>0 && self.todos_os_grupos()){
                 n=self.cruzar(idx,docs,false);
+                if(n>0){n=self.excluir(freq,docs);}
                 if(n>0){self.parecida=true;}
             }
         }
         // Etapa 3: qualquer palavra.
-        if(n==0 && self.n_grupos>1 && self.n_entradas>0){
+        if(n==0 && self.n_grupos>1 && self.algum_grupo()){
             n=self.cruzar(idx,docs,true);
+            if(n>0){n=self.excluir(freq,docs);}
             if(n>0){self.qualquer=true;}
         }
         if(n<0){self.codigo=INDICE_INVALIDO;return;}
@@ -515,38 +541,140 @@ public final class Busca{
             let r:String=self.e_radical.get(e).copy();
             self.alvos_busca.incluir(r.as_slice());
         }
+        for(let g:int=0;g<self.n_grupos;g++){
+            if(!self.g_frase[g]){continue;}
+            let r:String=self.g_radical.get(g).copy();
+            self.alvos_busca.incluir_frase(r.as_slice());
+        }
         if(n>0){
-            val pontuado:int=self.pontuar(raiz,docs);
+            val pontuado:int=self.pontuar(freq,docs);
             if(pontuado!=OK){self.codigo=pontuado;return;}
         }
         self.codigo=OK;
     }
 
-    /// Um grupo por palavra distinta da consulta (até termos::MAX_TERMOS).
-    /// "palavra*" pede prefixo: casa com qualquer palavra que comece assim.
+    /// Lê a consulta: um grupo por palavra distinta, por "frase entre aspas"
+    /// ou por palavra* (prefixo), até termos::MAX_TERMOS grupos; "-palavra"
+    /// (o hífen no começo da palavra) exclui. Palavra entre aspas sozinha
+    /// vale só pelo radical, sem procurar parecidas.
     fn montar_grupos(borrow mut self,borrow consulta:slice<byte>):void{
         let c:int=0;
-        while(self.n_grupos<termos::MAX_TERMOS){
+        while(self.n_grupos<termos::MAX_TERMOS && c<len(consulta)){
+            val ch:byte=consulta[c];
+            val abre:int=aspas_em(consulta,c);
+            if(abre>0){
+                let fim:int=c+abre;
+                while(fim<len(consulta) && aspas_em(consulta,fim)==0){fim++;}
+                self.grupo_frase(slice_of(consulta,c+abre,fim-c-abre));
+                c=fim;
+                if(fim<len(consulta)){c+=aspas_em(consulta,fim);}
+                continue;
+            }
+            let menos:bool=false;
+            if(ch=='-' && c+1<len(consulta) && (c==0 || espaco_antes(consulta,c))){
+                val depois:int=int(consulta[c+1]);
+                menos=depois>=128 || !termos::separador(depois);
+            }
+            if(int(ch)<128 && termos::separador(int(ch)) && !menos){c++;continue;}
+            if(menos){c++;}
             val t:termos::Trecho=termos::proximo(consulta,c);
             if(t.inicio==t.fim){break;}
-            c=t.fim;
-            borrow palavra:slice<byte>=slice_of(consulta,t.inicio,t.fim-t.inicio);
+            // Para antes de aspas grudadas na palavra (a"b): a próxima volta as trata.
+            let fim:int=t.fim;
+            for(let k:int=t.inicio;k<t.fim;k++){if(aspas_em(consulta,k)>0){fim=k;break;}}
+            c=fim;
+            if(fim==t.inicio){continue;}
+            borrow palavra:slice<byte>=slice_of(consulta,t.inicio,fim-t.inicio);
             let r:String=radicais::radical_de(palavra);
-            let f:String=new String();radicais::forma(palavra,f);
-            let prefixo:bool=t.fim<len(consulta) && consulta[t.fim]=='*' && f.size()>=2;
             if(r.size()==0){continue;}
-            let repetido:bool=false;
-            for(let g:int=0;g<self.n_grupos;g++){
-                if(self.g_prefixo[g]!=prefixo){continue;}
-                if(prefixo && str::equals(self.g_forma.get(g).as_slice(),f.as_slice())){repetido=true;break;}
-                if(!prefixo && str::equals(self.g_radical.get(g).as_slice(),r.as_slice())){repetido=true;break;}
+            if(menos){
+                let repetida:bool=false;
+                for(let x:int=0;x<self.x_radical.size();x++){
+                    if(str::equals(self.x_radical.get(x).as_slice(),r.as_slice())){repetida=true;break;}
+                }
+                if(!repetida && self.x_radical.size()<termos::MAX_TERMOS){self.x_radical.push(r.copy());}
+                if(fim<len(consulta) && consulta[fim]=='*'){c=fim+1;}
+                continue;
             }
-            if(repetido){continue;}
-            self.g_radical.push(r.copy());
-            self.g_forma.push(f.copy());
-            self.g_prefixo[self.n_grupos]=prefixo;
-            self.n_grupos++;
+            let f:String=new String();radicais::forma(palavra,f);
+            let prefixo:bool=fim<len(consulta) && consulta[fim]=='*' && f.size()>=2;
+            self.novo_grupo(r.as_slice(),f.as_slice(),prefixo,false,false);
         }
+    }
+
+    /// Frase entre aspas: os radicais das palavras, em ordem (até 16, o limite
+    /// de termos do índice). Uma palavra só vira grupo comum, mas exato.
+    fn grupo_frase(borrow mut self,borrow trecho:slice<byte>):void{
+        let rs:String=new String();
+        let primeira:String=new String();
+        let primeira_forma:String=new String();
+        let n:int=0;
+        let c:int=0;
+        while(n<TERMOS_POR_CONSULTA){
+            val t:termos::Trecho=termos::proximo(trecho,c);
+            if(t.inicio==t.fim){break;}
+            c=t.fim;
+            borrow palavra:slice<byte>=slice_of(trecho,t.inicio,t.fim-t.inicio);
+            let r:String=radicais::radical_de(palavra);
+            if(r.size()==0){continue;}
+            if(n>0){rs.push(" ");}
+            else{primeira.push(r.as_slice());radicais::forma(palavra,primeira_forma);}
+            rs.push(r.as_slice());
+            n++;
+        }
+        if(n==0){return;}
+        if(n==1){self.novo_grupo(primeira.as_slice(),primeira_forma.as_slice(),false,false,true);return;}
+        self.novo_grupo(rs.as_slice(),utf8(""),false,true,true);
+    }
+
+    fn novo_grupo(borrow mut self,borrow r:slice<byte>,borrow f:slice<byte>,prefixo:bool,frase:bool,exato:bool):void{
+        if(self.n_grupos>=termos::MAX_TERMOS){return;}
+        for(let g:int=0;g<self.n_grupos;g++){
+            if(self.g_prefixo[g]!=prefixo || self.g_frase[g]!=frase){continue;}
+            if(prefixo && str::equals(self.g_forma.get(g).as_slice(),f)){return;}
+            if(!prefixo && str::equals(self.g_radical.get(g).as_slice(),r)){
+                // A mesma palavra com e sem aspas: fica exata.
+                if(exato){self.g_exato[g]=true;}
+                return;
+            }
+        }
+        let rr:String=new String();rr.push(r);
+        let ff:String=new String();ff.push(f);
+        self.g_radical.push(rr.copy());
+        self.g_forma.push(ff.copy());
+        self.g_prefixo[self.n_grupos]=prefixo;
+        self.g_frase[self.n_grupos]=frase;
+        self.g_exato[self.n_grupos]=exato;
+        self.n_grupos++;
+    }
+
+    /// Procura a frase do grupo g (modo 3 do índice) e anota, por página,
+    /// quantas vezes ela aparece. Devolve quantas páginas a têm.
+    fn frase(borrow mut self,borrow idx:searchindex::Index,g:int,paginas:int):int{
+        own hits:*searchindex::Hit=alloc<searchindex::Hit>(MAX_RESULTADOS);
+        let q:String=self.g_radical.get(g).copy();
+        val n:int=idx.query(q.as_slice(),3,0,hits);
+        if(n<0){return n;}
+        for(let i:int=0;i<n;i++){
+            val d:int=hits[i].doc;
+            if(d<1 || d>paginas){return -1;}
+            self.g_tf[g*(paginas+1)+d]=hits[i].score;
+        }
+        self.g_df[g]=n;
+        return n;
+    }
+
+    /// Tira de docs as páginas que têm um radical excluído. Devolve quantas ficam.
+    fn excluir(borrow self,borrow freq:Frequencias,borrow mut docs:*bool):int{
+        let total:int=0;
+        for(let d:int=1;d<len(docs);d++){
+            if(!docs[d]){continue;}
+            for(let x:int=0;x<self.x_radical.size();x++){
+                if(linha_tem(freq.linha(d),self.x_radical.get(x).as_slice())){docs[d]=false;break;}
+            }
+            if(docs[d]){total++;}
+        }
+        return total;
     }
 
     fn tem_entrada(borrow self,borrow r:slice<byte>,g:int):bool{
@@ -567,13 +695,20 @@ public final class Busca{
         return true;
     }
 
+    fn grupo_presente(borrow self,g:int):bool{
+        if(self.g_frase[g]){return self.g_df[g]>0;}
+        for(let e:int=0;e<self.n_entradas;e++){if(self.e_grupo[e]==g){return true;}}
+        return false;
+    }
+
     fn todos_os_grupos(borrow self):bool{
-        for(let g:int=0;g<self.n_grupos;g++){
-            let achou:bool=false;
-            for(let e:int=0;e<self.n_entradas;e++){if(self.e_grupo[e]==g){achou=true;break;}}
-            if(!achou){return false;}
-        }
+        for(let g:int=0;g<self.n_grupos;g++){if(!self.grupo_presente(g)){return false;}}
         return true;
+    }
+
+    fn algum_grupo(borrow self):bool{
+        for(let g:int=0;g<self.n_grupos;g++){if(self.grupo_presente(g)){return true;}}
+        return false;
     }
 
     /// Acrescenta ao grupo g os radicais do vocabulário que começam com o
@@ -629,12 +764,19 @@ public final class Busca{
     }
 
     /// Páginas que têm algum radical de cada grupo (uniao=false) ou de
-    /// qualquer grupo (uniao=true). Cada grupo vira consultas de até 16 radicais.
+    /// qualquer grupo (uniao=true). Cada grupo vira consultas de até 16 radicais;
+    /// uma frase vale pelas páginas onde ela aparece.
     fn cruzar(borrow self,borrow idx:searchindex::Index,borrow mut docs:*bool,uniao:bool):int{
         own marca:*int=alloc<int>(len(docs));
         own conta:*int=alloc<int>(len(docs));
         own hits:*searchindex::Hit=alloc<searchindex::Hit>(MAX_RESULTADOS);
         for(let g:int=0;g<self.n_grupos;g++){
+            if(self.g_frase[g]){
+                for(let d:int=1;d<len(docs);d++){
+                    if(self.g_tf[g*len(docs)+d]>0){conta[d]++;}
+                }
+                continue;
+            }
             let q:String=new String();
             let k:int=0;
             for(let e:int=0;e<=self.n_entradas;e++){
@@ -667,16 +809,21 @@ public final class Busca{
 
     /// Ordena as páginas marcadas em docs por BM25 (k1=1,2; b=0,75) mais o
     /// título. Para cada palavra da consulta vale o melhor radical do grupo.
-    fn pontuar(borrow mut self,borrow raiz:slice<byte>,borrow docs:*bool):int{
+    fn pontuar(borrow mut self,borrow freq:Frequencias,borrow docs:*bool):int{
         val paginas:int=self.catalogo.tamanho();
-        own freq:Frequencias=new Frequencias(raiz,paginas);
-        if(freq.status()!=OK){return freq.status();}
         own mapa:collections::StringMap<int>=new collections::StringMap<int>();
         for(let e:int=self.n_entradas-1;e>=0;e--){mapa.set(self.e_radical.get(e).as_slice(),e);}
         own idf:*f64=alloc<f64>(self.n_entradas);
         for(let e:int=0;e<self.n_entradas;e++){
             let df:f64=f64(self.e_paginas[e]);
             idf[e]=ln(1.0+(f64(paginas)-df+0.5)/(df+0.5))*f64(self.e_peso[e])/100.0;
+        }
+        // Frase: idf pelas páginas que têm a frase; tf é quantas vezes ela aparece.
+        own idf_frase:*f64=alloc<f64>(self.n_grupos);
+        for(let g:int=0;g<self.n_grupos;g++){
+            if(!self.g_frase[g]){continue;}
+            let df:f64=f64(self.g_df[g]);
+            idf_frase[g]=ln(1.0+(f64(paginas)-df+0.5)/(df+0.5));
         }
         own melhor:*f64=alloc<f64>(self.n_grupos);
         own titulo:*f64=alloc<f64>(self.n_grupos);
@@ -686,6 +833,14 @@ public final class Busca{
             if(!docs[d]){continue;}
             for(let g:int=0;g<self.n_grupos;g++){melhor[g]=0.0;titulo[g]=0.0;}
             let norma:f64=k1*(1.0-b+b*f64(self.catalogo.palavras(d))/media);
+            for(let g:int=0;g<self.n_grupos;g++){
+                if(!self.g_frase[g]){continue;}
+                val vezes:int=self.g_tf[g*(paginas+1)+d];
+                if(vezes>0){
+                    let tf:f64=f64(vezes);
+                    melhor[g]=idf_frase[g]*tf*(k1+1.0)/(tf+norma);
+                }
+            }
             borrow linha:slice<byte>=freq.linha(d);
             let i:int=0;
             while(i<len(linha)){
@@ -707,18 +862,27 @@ public final class Busca{
             }
             {
                 borrow t:slice<byte>=self.catalogo.titulo(d);
+                // Radicais do título, com espaço antes e depois de cada um, para achar frases.
+                let rt:String=new String();rt.push(" ");
                 let c:int=0;
                 while(c<len(t)){
                     val w:termos::Trecho=termos::proximo(t,c);
                     if(w.inicio==w.fim){break;}
                     c=w.fim;
                     let r:String=radicais::radical_de(slice_of(t,w.inicio,w.fim-w.inicio));
+                    if(r.size()==0){continue;}
+                    rt.push(r.as_slice());rt.push(" ");
                     val e:int=mapa.get_or(r.as_slice(),-1);
                     if(e>=0){
                         let v:f64=idf[e]*f64(PESO_TITULO)/100.0;
                         val g:int=self.e_grupo[e];
                         if(v>titulo[g]){titulo[g]=v;}
                     }
+                }
+                for(let g:int=0;g<self.n_grupos;g++){
+                    if(!self.g_frase[g]){continue;}
+                    let alvo:String=new String();alvo.push(" ");alvo.push(self.g_radical.get(g).as_slice());alvo.push(" ");
+                    if(str::contains(rt.as_slice(),alvo.as_slice())){titulo[g]=idf_frase[g]*f64(PESO_TITULO)/100.0;}
                 }
             }
             let soma:f64=0.0;
@@ -757,6 +921,37 @@ safe fn forma_comeca(borrow formas:slice<byte>,borrow prefixo:slice<byte>):bool{
         while(f<len(formas) && formas[f]!=' '){f++;}
         if(str::starts_with(slice_of(formas,i,f-i),prefixo)){return true;}
         i=f+1;
+    }
+    return false;
+}
+
+/// Aspas retas (") ou curvas (“ ”) em consulta[i]: devolve quantos bytes têm; 0 se não.
+safe fn aspas_em(borrow consulta:slice<byte>,i:int):int{
+    if(consulta[i]=='"'){return 1;}
+    if(i+2<len(consulta) && int(consulta[i])==0xE2 && int(consulta[i+1])==0x80 &&
+       (int(consulta[i+2])==0x9C || int(consulta[i+2])==0x9D)){return 3;}
+    return 0;
+}
+
+/// Antes do hífen em consulta[i] há espaço, pontuação ou aspas: o hífen
+/// começa uma exclusão ("-palavra"), e não está no meio de "e-mail".
+safe fn espaco_antes(borrow consulta:slice<byte>,i:int):bool{
+    val v:int=int(consulta[i-1]);
+    if(v<128){return termos::separador(v) && v!='-';}
+    return i>=3 && aspas_em(consulta,i-3)==3;
+}
+
+/// A linha de frequências (" radical vezes radical vezes") tem o radical.
+safe fn linha_tem(borrow linha:slice<byte>,borrow radical:slice<byte>):bool{
+    let i:int=0;
+    let par:bool=false;
+    while(i<len(linha)){
+        while(i<len(linha) && linha[i]==' '){i++;}
+        let f:int=i;while(f<len(linha) && linha[f]!=' '){f++;}
+        if(f==i){break;}
+        if(!par && str::equals(slice_of(linha,i,f-i),radical)){return true;}
+        par=!par;
+        i=f;
     }
     return false;
 }

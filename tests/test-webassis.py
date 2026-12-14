@@ -273,8 +273,62 @@ class Corpus(unittest.TestCase):
         catalogo.write_text('webassis-catalogo 1\n1\tindex.htdl\tBem-vindo\n', encoding='utf-8')
         self.assertIn('versão anterior', rodar('buscar', self.corpus, 'htdl', codigo=1))
 
+    def test_frase_entre_aspas(self):
+        (self.corpus / 'ordem.htdl').write_text(pagina('Lanche', 'O queijo de minas fica perto do pão.'), encoding='utf-8')
+        rodar('indexar', self.corpus)
+        saida = rodar('buscar', self.corpus, '"pão de queijo"', '--texto')
+        self.assertIn('2 resultado(s)', saida)
+        self.assertIn('1. Pão de queijo mineiro', saida)
+        self.assertNotIn('Lanche', saida)
+        self.assertIn('Lanche', rodar('buscar', self.corpus, 'pão de queijo', '--texto'))
+        self.assertIn('Nenhum resultado', rodar('buscar', self.corpus, '"queijo pão"', '--texto'))
+        rodar('buscar', self.corpus, '"pão de queijo"')
+        fonte = self.dados('busca.htdl').read_text(encoding='utf-8')
+        self.assertIn('<div type="strong">pão de queijo</div>', fonte)
+        self.assertNotIn('<div type="strong">de</div>', fonte)
+        self.assertEqual(validar(self.dados('busca.htdl')), (0, ''))
+
+    def test_frase_com_aspas_curvas_e_flexao(self):
+        rodar('indexar', self.corpus)
+        for consulta in ('“navegador privado”', '"navegadores privados"'):
+            saida = rodar('buscar', self.corpus, consulta, '--texto')
+            self.assertIn('1 resultado(s)', saida, consulta)
+            self.assertIn('1. AssisBrowser, o navegador privado', saida, consulta)
+
+    def test_frase_no_titulo_pesa(self):
+        (self.corpus / 'a.htdl').write_text(pagina('Receitas', 'Doce de leite caseiro.'), encoding='utf-8')
+        (self.corpus / 'b.htdl').write_text(pagina('Doce de leite', 'Receita simples.'), encoding='utf-8')
+        rodar('indexar', self.corpus)
+        saida = rodar('buscar', self.corpus, '"doce de leite"', '--texto')
+        self.assertIn('2 resultado(s)', saida)
+        self.assertIn('1. Doce de leite', saida)
+
+    def test_palavra_entre_aspas_nao_busca_parecidas(self):
+        (self.corpus / 'navegador.htdl').unlink()
+        rodar('indexar', self.corpus)
+        self.assertIn('palavras parecidas', rodar('buscar', self.corpus, 'privado', '--texto'))
+        self.assertIn('Nenhum resultado', rodar('buscar', self.corpus, '"privado"', '--texto'))
+
+    def test_excluir_palavra(self):
+        rodar('indexar', self.corpus)
+        saida = rodar('buscar', self.corpus, 'navegador -privado', '--texto')
+        self.assertNotIn('navegador.htdl', saida)
+        self.assertIn('index.htdl', saida)
+        self.assertIn('Nenhum resultado', rodar('buscar', self.corpus, 'queijo -pão', '--texto'))
+        # Hífen no meio da palavra não exclui.
+        self.assertIn('1. AssisBrowser, o navegador privado', rodar('buscar', self.corpus, 'navegador-privado', '--texto'))
+        rodar('buscar', self.corpus, 'navegador -privado')
+        fonte = self.dados('busca.htdl').read_text(encoding='utf-8')
+        self.assertIn('value="navegador -privado"', fonte)
+        self.assertEqual(validar(self.dados('busca.htdl')), (0, ''))
+
+    def test_so_exclusao_e_invalida(self):
+        rodar('indexar', self.corpus)
+        self.assertIn('só -palavra não basta', rodar('buscar', self.corpus, '-café', codigo=1))
+
     def test_ajuda(self):
         self.assertIn('webassis indexar', rodar('--ajuda'))
+        self.assertIn('-palavra', rodar('--ajuda'))
         self.assertIn('webassis buscar', rodar(codigo=0))
 
 

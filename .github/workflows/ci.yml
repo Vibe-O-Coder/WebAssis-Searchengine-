@@ -34,6 +34,7 @@ jobs:
           ./webassis indexar exemplos/corpus
           ./webassis inicio exemplos/corpus
           ./webassis buscar exemplos/corpus "navegador privado"
+          ./webassis buscar exemplos/corpus '"pão de queijo" -mineiro' --texto
           python3 tools/construir.py --windows
       # O AssisBrowser desenha as páginas geradas: confere que abrem e guarda os PNGs.
       - name: FluxStyle, SansSCript e AssisBrowser (main, SHA-256)
