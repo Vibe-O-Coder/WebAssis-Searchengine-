@@ -1,0 +1,9 @@
+<div type="document" version="0.2" lang="pt-BR">
+  <div type="head"><div type="title">Bem-vindo à web HTDL</div></div>
+  <div type="body"><div type="main">
+    <div type="heading" level="1">Bem-vindo à web HTDL</div>
+    <div type="paragraph">Esta é uma pequena web de exemplo para a WebAssis, a busca do ecossistema AssisScript.</div>
+    <div type="paragraph">As páginas falam das linguagens HTDL, FluxStyle, SansSCript e AssisScript, do navegador AssisBrowser e de algumas receitas de cozinha.</div>
+    <div type="paragraph">Tudo é lido do disco: nenhuma página é baixada da internet.</div>
+  </div></div>
+</div>

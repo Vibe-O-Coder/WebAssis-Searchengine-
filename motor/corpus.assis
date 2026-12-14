@@ -1,0 +1,124 @@
+namespace corpus;
+import "std/fs.assis";
+import "std/binary.assis";
+import "std/str.assis";
+import "std/htdlsearch.assis";
+
+// Corpus local: lista as páginas HTDL de uma pasta e extrai título e texto.
+// Nada aqui abre rede, segue links ou executa scripts de página.
+
+public const OK:int=0;
+public const ARQUIVO_AUSENTE:int=11;
+public const SEM_MEMORIA:int=13;
+public const HTDL_INVALIDO:int=20;
+public const GRANDE_DEMAIS:int=21;
+
+/// Máximo de páginas num corpus nesta versão (o índice aceita até 65.535).
+public const MAX_PAGINAS:int=4096;
+/// Profundidade máxima de subpastas percorridas.
+public const MAX_PROFUNDIDADE:int=16;
+
+safe fn termina_em_htdl(borrow nome:slice<byte>):bool{
+    return len(nome)>5 && str::ends_with(nome,utf8(".htdl"));
+}
+
+/// Acrescenta em saida os caminhos relativos (separados por '/') dos arquivos
+/// .htdl sob raiz/prefixo. Pastas e arquivos que começam com '.' ficam de fora
+/// (entre elas a pasta de dados .webassis). false se passar de MAX_PAGINAS.
+safe fn percorrer(borrow raiz:slice<byte>,borrow prefixo:slice<byte>,profundidade:int,borrow mut saida:Array<String>):bool{
+    if(profundidade>MAX_PROFUNDIDADE){return true;}
+    let pasta:String=new String();
+    pasta.push(raiz);
+    if(len(prefixo)>0){pasta.push("/");pasta.push(prefixo);}
+    own dir:fs::Dir=fs::open_dir(pasta.as_slice());
+    if(!dir.is_open()){return true;}
+    let nome:String=new String();
+    while(dir.next(nome)){
+        if(nome.size()==0 || nome.as_slice()[0]=='.'){continue;}
+        let relativo:String=new String();
+        if(len(prefixo)>0){relativo.push(prefixo);relativo.push("/");}
+        relativo.push(nome.as_slice());
+        let completo:String=new String();
+        completo.push(raiz);completo.push("/");completo.push(relativo.as_slice());
+        if(fs::is_dir(completo.as_slice())){
+            if(!percorrer(raiz,relativo.as_slice(),profundidade+1,saida)){return false;}
+        }else if(termina_em_htdl(nome.as_slice())){
+            if(saida.size()>=MAX_PAGINAS){return false;}
+            saida.push(relativo.copy());
+        }
+    }
+    return true;
+}
+
+/// Lista as páginas .htdl de raiz em ordem de caminho (acumulado), para que os
+/// números das páginas no índice não dependam da ordem do sistema de arquivos.
+public safe fn listar(borrow raiz:slice<byte>,borrow mut saida:Array<String>):bool{
+    if(!percorrer(raiz,utf8(""),0,saida)){return false;}
+    // Ordenação por inserção com trocas; o corpus é pequeno nesta versão.
+    for(let i:int=1;i<saida.size();i++){
+        let j:int=i;
+        while(j>0 && str::compare(saida.get(j-1).as_slice(),saida.get(j).as_slice())>0){
+            own a:String=saida.replace(j,new String());
+            own b:String=saida.replace(j-1,move(a));
+            own vazio:String=saida.replace(j,move(b));
+            j--;
+        }
+    }
+    return true;
+}
+
+pure fn espaco(c:byte):bool{return c==32 || c==9 || c==10 || c==13;}
+
+/// Título (com espaços colapsados) e texto visível do corpo de uma página.
+public final class Pagina{
+    private let codigo:int;
+    private let detalhe:int;
+    private own titulo_texto:String;
+    private own corpo:String;
+
+    fn init(borrow mut self,borrow caminho:slice<byte>):void{
+        self.titulo_texto=new String();
+        self.corpo=new String();
+        self.codigo=ARQUIVO_AUSENTE;
+        own fonte:binary::Buffer=new binary::Buffer();
+        if(!fs::read_binary(caminho,fonte)){return;}
+        self.codigo=SEM_MEMORIA;
+        own loja:documents::Store=try_new documents::Store(4000000,20000,1);
+        if(loja==null || !loja.is_open()){return;}
+        val diagnostico:htdl::Diagnostic=htdl::load_catalog(loja,1,fonte.as_slice());
+        if(diagnostico.code!=0){self.codigo=HTDL_INVALIDO;self.detalhe=diagnostico.code;return;}
+        borrow documento:documents::Document=loja.active_document();
+        own extraida:htdlsearch::Page=try_new htdlsearch::Page(documento,16384,256,65536);
+        if(extraida==null){return;}
+        if(extraida.status()!=0){self.codigo=GRANDE_DEMAIS;self.detalhe=extraida.status();return;}
+        self.corpo.push(extraida.content_bytes());
+        borrow arvore:doctree::Tree=documento.nodes();
+        val titulo:doctree::NodeId=htdl::query(arvore,3,utf8(""),new doctree::NodeId());
+        if(!doctree::absent(titulo)){
+            let pendente:bool=false;
+            let no:doctree::NodeId=arvore.first_child(titulo);
+            own acumulado:binary::Buffer=new binary::Buffer();
+            own um:*byte=alloc<byte>(1);
+            while(!doctree::absent(no)){
+                if(arvore.kind(no)==2){
+                    for(let i:int=0;i<htdl::value_size(arvore,no);i++){
+                        val c:byte=htdl::value_byte(arvore,no,i);
+                        if(espaco(c)){pendente=acumulado.size()>0;}
+                        else{
+                            if(pendente){acumulado.append(utf8(" "));pendente=false;}
+                            um[0]=c;acumulado.append(slice_of(um,0,1));
+                        }
+                    }
+                }
+                no=arvore.next_sibling(no);
+            }
+            // O parser já validou o UTF-8; append só recusaria texto inválido.
+            self.titulo_texto.append(acumulado.as_slice());
+        }
+        self.codigo=OK;
+    }
+    fn status(borrow self):int{return self.codigo;}
+    fn status_detalhe(borrow self):int{return self.detalhe;}
+    fn titulo(borrow self):borrow(self) slice<byte>{return self.titulo_texto.as_slice();}
+    fn texto(borrow self):borrow(self) slice<byte>{return self.corpo.as_slice();}
+}

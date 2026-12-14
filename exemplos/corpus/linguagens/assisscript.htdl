@@ -1,0 +1,9 @@
+<div type="document" version="0.2" lang="pt-BR">
+  <div type="head"><div type="title">AssisScript, a linguagem do ecossistema</div></div>
+  <div type="body"><div type="main">
+    <div type="heading" level="1">AssisScript, a linguagem do ecossistema</div>
+    <div type="paragraph">AssisScript é uma linguagem compilada para código nativo, com donos e empréstimos explícitos, sem coletor de lixo.</div>
+    <div type="paragraph">O compilador é escrito em C e gera executáveis para Linux, Windows e macOS. A biblioteca padrão traz índice de busca, HTTP local e o motor de páginas.</div>
+    <div type="paragraph">O navegador e a busca são escritos em AssisScript.</div>
+  </div></div>
+</div>

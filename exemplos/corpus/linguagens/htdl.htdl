@@ -1,0 +1,9 @@
+<div type="document" version="0.2" lang="pt-BR">
+  <div type="head"><div type="title">HTDL: estrutura das páginas</div></div>
+  <div type="body"><div type="main">
+    <div type="heading" level="1">HTDL: estrutura das páginas</div>
+    <div type="paragraph">HTDL, Hypertext Div Language, descreve documentos só com elementos div e o atributo type: parágrafo, título, link, tabela, formulário.</div>
+    <div type="paragraph">A versão 0.2 traz ênfase, código, citação, tabela, figura e detalhes. É o papel que o HTML tem na web tradicional.</div>
+    <div type="paragraph">Uma página HTDL nunca executa código ao ser carregada.</div>
+  </div></div>
+</div>

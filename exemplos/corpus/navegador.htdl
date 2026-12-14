@@ -1,0 +1,9 @@
+<div type="document" version="0.2" lang="pt-BR">
+  <div type="head"><div type="title">AssisBrowser, o navegador privado</div></div>
+  <div type="body"><div type="main">
+    <div type="heading" level="1">AssisBrowser, o navegador privado</div>
+    <div type="paragraph">O AssisBrowser abre páginas HTDL com estilo FluxStyle numa janela nativa no Linux e no Windows.</div>
+    <div type="paragraph">Privacidade vem primeiro: sem telemetria, sem rastreamento e sem conexões escondidas. Endereços de rede são recusados nesta versão.</div>
+    <div type="paragraph">A busca padrão do navegador será a WebAssis, com Google e DuckDuckGo como opções.</div>
+  </div></div>
+</div>

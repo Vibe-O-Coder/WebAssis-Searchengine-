@@ -1,0 +1,8 @@
+<div type="document" version="0.2" lang="pt-BR">
+  <div type="head"><div type="title">SansSCript: movimento e física</div></div>
+  <div type="body"><div type="main">
+    <div type="heading" level="1">SansSCript: movimento e física</div>
+    <div type="paragraph">SansSCript é o complemento do FluxStyle para movimento: molas, transições e, no futuro, mundos físicos com gravidade e colisão.</div>
+    <div type="paragraph">Uma animação de mola muda escala, rotação e opacidade sem refazer o layout da página.</div>
+  </div></div>
+</div>

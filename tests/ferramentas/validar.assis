@@ -1,0 +1,17 @@
+// Confere se um arquivo é HTDL válido para o parser de catálogo.
+// Sai com 0 se válido, ou com o código H do diagnóstico.
+import "std/cli.assis";
+import "std/fs.assis";
+import "std/binary.assis";
+import "std/htdl.assis";
+safe fn main():int{
+    own a:cli::Argument=cli::argument(1);
+    if(!a.ok){return 2;}
+    own fonte:binary::Buffer=new binary::Buffer();
+    if(!fs::read_binary(slice_of(a.data,0,a.size),fonte)){return 3;}
+    own loja:documents::Store=try_new documents::Store(4000000,20000,1);
+    if(loja==null){return 4;}
+    val d:htdl::Diagnostic=htdl::load_catalog(loja,1,fonte.as_slice());
+    if(d.code!=0){print("HTDL inválido",d.code);return 1;}
+    return 0;
+}

@@ -1,0 +1,9 @@
+<div type="document" version="0.2" lang="pt-BR">
+  <div type="head"><div type="title">FluxStyle: estilo e layout</div></div>
+  <div type="body"><div type="main">
+    <div type="heading" level="1">FluxStyle: estilo e layout</div>
+    <div type="paragraph">FluxStyle descreve aparência e layout com flows: valores fluem para propriedades como layout.padding e paint.text.</div>
+    <div type="paragraph">Não existe cascata nem especificidade: cada nó recebe as propriedades dos flows ligados a ele, sem surpresas.</div>
+    <div type="paragraph">O atalho style permite escrever regras curtas parecidas com CSS.</div>
+  </div></div>
+</div>
