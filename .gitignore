@@ -8,3 +8,4 @@
 /.assisbrowser/
 *.png
 !docs/imagens/*.png
+__pycache__/
