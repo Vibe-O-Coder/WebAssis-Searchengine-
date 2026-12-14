@@ -1,0 +1,11 @@
+/webassis
+/webassis.exe
+.webassis/
+/.assisscript/
+/.htdl/
+/.fluxstyle/
+/.sanscript/
+/.assisbrowser/
+*.png
+!docs/imagens/*.png
+__pycache__/

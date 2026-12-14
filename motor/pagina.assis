@@ -1,0 +1,245 @@
+namespace pagina;
+import "std/str.assis";
+import "termos.assis";
+import "indice.assis";
+
+// Páginas HTDL 0.2 da WebAssis: a página inicial e a de resultados, com a
+// folha FluxStyle que as acompanha. As páginas são geradas no computador
+// do usuário e não têm scripts, contadores ou recursos externos.
+
+/// Folha FluxStyle das páginas da WebAssis (vai ao lado de cada .htdl).
+public safe fn folha():String{
+    let f:String=new String();
+    f.push("fluxstyle 0.2;\n");
+    f.push("// Folha das páginas da WebAssis. Gerada por motor/pagina.assis.\n");
+    f.push("style #inicio { padding: 48px; children: column(gap: 20px); align: center; }\n");
+    f.push("style .logo { width: 224px; children: row(gap: 0px); }\n");
+    f.push("style .logo-web { width: 84px; fontSize: 56px; fontWeight: 700; color: #1a56c4; }\n");
+    f.push("style .logo-assis { width: 140px; fontSize: 56px; fontWeight: 700; color: #1e8e5a; }\n");
+    f.push("style .lema { textAlign: center; fontSize: 18px; color: #5f6368; }\n");
+    f.push("style .caixa { width: 560px; padding: 12px; background: #f1f3f4; }\n");
+    f.push("style .caixa-topo { width: 520px; padding: 10px; background: #f1f3f4; }\n");
+    f.push("style .selos { width: 474px; children: row(gap: 12px); }\n");
+    f.push("style .selo { width: 150px; padding: 8px; background: #e6f4ea; color: #137333; fontSize: 14px; }\n");
+    f.push("style #topo { padding: 16px; children: row(gap: 24px); align: center; background: #ffffff; }\n");
+    f.push("style .logo-topo-web { width: 39px; fontSize: 26px; fontWeight: 700; color: #1a56c4; }\n");
+    f.push("style .logo-topo-assis { width: 65px; fontSize: 26px; fontWeight: 700; color: #1e8e5a; }\n");
+    f.push("style .logo-topo { width: 104px; children: row(gap: 0px); }\n");
+    f.push("style #resultados { padding: 24px; width: 760px; children: column(gap: 24px); }\n");
+    f.push("style .resumo { fontSize: 14px; color: #70757a; }\n");
+    f.push("style .aviso { padding: 10px; background: #fef7e0; color: #7a5b00; fontSize: 14px; }\n");
+    f.push("style .resultado { children: column(gap: 4px); }\n");
+    f.push("style .endereco { fontSize: 14px; color: #1e8e5a; }\n");
+    f.push("style .titulo { fontSize: 20px; color: #1a0dab; }\n");
+    f.push("style .trecho { fontSize: 15px; color: #4d5156; }\n");
+    f.push("style .paginas { padding: 24px; children: row(gap: 16px); fontSize: 15px; color: #1a0dab; }\n");
+    f.push("style .num { width: 40px; }\n");
+    f.push("style .rodape { padding: 24px; fontSize: 13px; color: #70757a; background: #f2f2f2; }\n");
+    return f;
+}
+
+/// Acrescenta s escapando &, <, >, aspas e apóstrofo (texto e atributos HTDL).
+public safe fn escapar(borrow mut out:String,borrow s:slice<byte>):void{
+    let inicio:int=0;
+    for(let i:int=0;i<len(s);i++){
+        val c:byte=s[i];
+        if(c=='&' || c=='<' || c=='>' || c=='"' || c==39){
+            if(i>inicio){out.push(slice_of(s,inicio,i-inicio));}
+            if(c=='&'){out.push("&amp;");}
+            else if(c=='<'){out.push("&lt;");}
+            else if(c=='>'){out.push("&gt;");}
+            else if(c=='"'){out.push("&quot;");}
+            else{out.push("&apos;");}
+            inicio=i+1;
+        }
+    }
+    if(len(s)>inicio){out.push(slice_of(s,inicio,len(s)-inicio));}
+}
+
+/// Caminho relativo que o HTDL aceita em href sem codificação: letras e
+/// dígitos ASCII, '.', '_', '-' e '/', sem começar por '/'.
+public safe fn href_seguro(borrow caminho:slice<byte>):bool{
+    if(len(caminho)==0 || caminho[0]=='/'){return false;}
+    for(let i:int=0;i<len(caminho);i++){
+        val c:byte=caminho[i];
+        val ok:bool=(c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') || c=='.' || c=='_' || c=='-' || c=='/';
+        if(!ok){return false;}
+    }
+    return true;
+}
+
+safe fn cabeca(borrow mut out:String,borrow titulo:slice<byte>):void{
+    out.push("<div type=\"document\" version=\"0.2\" lang=\"pt-BR\">\n");
+    out.push("  <div type=\"head\"><div type=\"title\">");escapar(out,titulo);out.push("</div></div>\n");
+    out.push("  <div type=\"body\">\n");
+}
+
+safe fn rodape(borrow mut out:String,paginas:int):void{
+    out.push("    <div type=\"footer\" class=\"rodape\"><div type=\"paragraph\">WebAssis · ");
+    out.push_int(paginas);
+    if(paginas==1){out.push(" página indexada");}else{out.push(" páginas indexadas");}
+    out.push(" neste computador · sem histórico de buscas, sem cookies, sem rastreamento, nenhuma conexão de rede</div></div>\n");
+    out.push("  </div>\n</div>\n");
+}
+
+safe fn caixa(borrow mut out:String,borrow classe:slice<byte>,borrow valor:slice<byte>):void{
+    out.push("<div type=\"form\" id=\"busca\" class=\"");out.push(classe);out.push("\" a11y-label=\"Buscar\">");
+    out.push("<div type=\"input\" kind=\"text\" name=\"q\" a11y-label=\"Buscar na WebAssis\" placeholder=\"Buscar nas páginas HTDL\"");
+    if(len(valor)>0){out.push(" value=\"");escapar(out,valor);out.push("\"");}
+    out.push("></div></div>\n");
+}
+
+/// Página inicial: logotipo, caixa de busca e selos de privacidade.
+public safe fn inicio(paginas:int):String{
+    let out:String=new String();
+    cabeca(out,utf8("WebAssis"));
+    out.push("    <div type=\"main\" id=\"inicio\">\n");
+    out.push("      <div type=\"container\" class=\"logo\"><div type=\"paragraph\" class=\"logo-web\">Web</div><div type=\"paragraph\" class=\"logo-assis\">Assis</div></div>\n");
+    out.push("      <div type=\"paragraph\" class=\"lema\">Busca bonita e privada para a web HTDL.</div>\n      ");
+    caixa(out,utf8("caixa"),utf8(""));
+    out.push("      <div type=\"container\" class=\"selos\"><div type=\"paragraph\" class=\"selo\">Sem rastreamento</div><div type=\"paragraph\" class=\"selo\">Sem histórico</div><div type=\"paragraph\" class=\"selo\">Tudo local</div></div>\n");
+    out.push("    </div>\n");
+    rodape(out,paginas);
+    return out;
+}
+
+/// Onde o trecho pode começar: depois do título quando o texto começa por
+/// ele (o título da página quase sempre repete o primeiro cabeçalho).
+public safe fn depois_do_titulo(borrow texto:slice<byte>,borrow titulo:slice<byte>):int{
+    val n:int=len(titulo);
+    if(n==0 || n>=len(texto) || texto[n]!=' '){return 0;}
+    if(!str::starts_with(texto,titulo)){return 0;}
+    return n+1;
+}
+
+/// Começo e fim do trecho mostrado: cerca de 90 bytes antes do termo e até
+/// 240 bytes no total, cortando em espaço e em fronteira UTF-8, nunca antes
+/// de minimo.
+public safe fn janela(borrow texto:slice<byte>,posicao:int,minimo:int):termos::Trecho{
+    let ini:int=posicao-90;
+    if(ini+240>len(texto)){ini=len(texto)-240;}
+    if(posicao<minimo){ini=minimo;}
+    if(ini<minimo){ini=minimo;}
+    if(ini>len(texto)){ini=len(texto);}
+    if(ini>minimo){
+        let k:int=ini;
+        while(k<posicao && k<len(texto) && texto[k]!=' '){k++;}
+        if(k<posicao){ini=k+1;}
+        while(ini<len(texto) && (int(texto[ini])&0xC0)==0x80){ini++;}
+    }
+    let fim:int=ini+240;
+    if(fim>=len(texto)){fim=len(texto);}
+    else{
+        let k:int=fim;
+        while(k>ini+120 && texto[k]!=' '){k--;}
+        if(k>ini+120){fim=k;}
+        while(fim>ini && (int(texto[fim])&0xC0)==0x80){fim--;}
+    }
+    return new termos::Trecho(ini,fim);
+}
+
+/// Se o termo achado está no título repetido, usa a próxima ocorrência
+/// depois dele (ou o começo do corpo, se não houver).
+safe fn alem_do_titulo(borrow consulta:slice<byte>,borrow texto:slice<byte>,posicao:int,minimo:int):int{
+    if(posicao>=minimo){return posicao;}
+    val o:termos::Trecho=termos::ocorrencia(consulta,texto,minimo,len(texto));
+    if(o.inicio==o.fim){return minimo;}
+    return o.inicio;
+}
+
+safe fn trecho(borrow mut out:String,borrow texto:slice<byte>,posicao:int,borrow consulta:slice<byte>,minimo:int):void{
+    val j:termos::Trecho=janela(texto,alem_do_titulo(consulta,texto,posicao,minimo),minimo);
+    if(j.inicio>minimo){out.push("… ");}
+    let p:int=j.inicio;
+    while(p<j.fim){
+        val o:termos::Trecho=termos::ocorrencia(consulta,texto,p,j.fim);
+        escapar(out,slice_of(texto,p,o.inicio-p));
+        if(o.inicio==o.fim){break;}
+        out.push("<div type=\"strong\">");escapar(out,slice_of(texto,o.inicio,o.fim-o.inicio));out.push("</div>");
+        p=o.fim;
+    }
+    if(j.fim<len(texto)){out.push(" …");}
+}
+
+/// Texto do trecho de um resultado sem marcação (saída de terminal).
+public safe fn trecho_texto(borrow consulta:slice<byte>,borrow texto:slice<byte>,posicao:int,borrow titulo:slice<byte>):String{
+    val minimo:int=depois_do_titulo(texto,titulo);
+    val j:termos::Trecho=janela(texto,alem_do_titulo(consulta,texto,posicao,minimo),minimo);
+    let out:String=new String();
+    if(j.inicio>minimo){out.push("… ");}
+    out.push(slice_of(texto,j.inicio,j.fim-j.inicio));
+    if(j.fim<len(texto)){out.push(" …");}
+    return out;
+}
+
+/// Monta a página de resultados. textos[i] é o texto extraído do i-ésimo
+/// resultado mostrado (da posição primeiro em diante). prefixo vai antes de
+/// cada caminho do corpus nos links (por exemplo "../").
+public final class Resultados{
+    private own out:String;
+    private let mostrados:int;
+    fn init(borrow mut self,borrow busca:indice::Busca,borrow consulta:slice<byte>,pagina_atual:int):void{
+        self.out=new String();
+        let titulo:String=new String();titulo.push(consulta);titulo.push(" — WebAssis");
+        cabeca(self.out,titulo.as_slice());
+        self.out.push("    <div type=\"header\" id=\"topo\">\n");
+        self.out.push("      <div type=\"container\" class=\"logo-topo\"><div type=\"paragraph\" class=\"logo-topo-web\">Web</div><div type=\"paragraph\" class=\"logo-topo-assis\">Assis</div></div>\n      ");
+        caixa(self.out,utf8("caixa-topo"),consulta);
+        self.out.push("    </div>\n");
+        self.out.push("    <div type=\"main\" id=\"resultados\">\n");
+        val total:int=busca.tamanho();
+        val paginas:int=(total+indice::POR_PAGINA-1)/indice::POR_PAGINA;
+        self.out.push("      <div type=\"paragraph\" class=\"resumo\">");
+        if(total==0){self.out.push("Nenhum resultado");}
+        else{
+            self.out.push_int(total);
+            if(total==1){self.out.push(" resultado");}else{self.out.push(" resultados");}
+            if(paginas>1){self.out.push(" · página ");self.out.push_int(pagina_atual);self.out.push(" de ");self.out.push_int(paginas);}
+        }
+        self.out.push(" · busca feita neste computador</div>\n");
+        if(total==0){
+            self.out.push("      <div type=\"paragraph\" class=\"aviso\">Nenhuma página do corpus tem “");escapar(self.out,consulta);
+            self.out.push("”. Confira a grafia ou use menos palavras.</div>\n");
+        }else if(busca.parcial()){
+            self.out.push("      <div type=\"paragraph\" class=\"aviso\">Nenhuma página tem todas as palavras. Mostrando páginas com pelo menos uma delas.</div>\n");
+        }
+    }
+    /// Acrescenta um resultado. texto é o texto extraído da página.
+    fn acrescentar(borrow mut self,borrow consulta:slice<byte>,borrow caminho:slice<byte>,borrow titulo:slice<byte>,borrow prefixo:slice<byte>,borrow texto:slice<byte>,posicao:int):void{
+        self.mostrados++;
+        self.out.push("      <div type=\"section\" class=\"resultado\">\n");
+        self.out.push("        <div type=\"paragraph\" class=\"endereco\">");escapar(self.out,caminho);self.out.push("</div>\n");
+        borrow nome:slice<byte>=titulo;
+        val sem_titulo:bool=len(titulo)==0;
+        if(href_seguro(caminho)){
+            self.out.push("        <div type=\"link\" class=\"titulo\" href=\"");escapar(self.out,prefixo);escapar(self.out,caminho);self.out.push("\">");
+        }else{
+            self.out.push("        <div type=\"paragraph\" class=\"titulo\">");
+        }
+        if(sem_titulo){escapar(self.out,caminho);}else{escapar(self.out,nome);}
+        self.out.push("</div>\n");
+        if(len(texto)>0){
+            self.out.push("        <div type=\"paragraph\" class=\"trecho\">");
+            trecho(self.out,texto,posicao,consulta,depois_do_titulo(texto,titulo));
+            self.out.push("</div>\n");
+        }
+        self.out.push("      </div>\n");
+    }
+    /// Fecha a página e devolve o HTDL.
+    fn terminar(borrow mut self,pagina_atual:int,total:int,paginas_no_indice:int):String{
+        self.out.push("    </div>\n");
+        val paginas:int=(total+indice::POR_PAGINA-1)/indice::POR_PAGINA;
+        if(paginas>1){
+            self.out.push("    <div type=\"nav\" class=\"paginas\" a11y-label=\"Páginas de resultados\">");
+            for(let p:int=1;p<=paginas && p<=26;p++){
+                self.out.push("<div type=\"paragraph\" class=\"num\">");
+                if(p==pagina_atual){self.out.push("[");self.out.push_int(p);self.out.push("]");}
+                else{self.out.push_int(p);}
+                self.out.push("</div>");
+            }
+            self.out.push("</div>\n");
+        }
+        rodape(self.out,paginas_no_indice);
+        return self.out.copy();
+    }
+}

@@ -1,0 +1,240 @@
+namespace indice;
+import "std/fs.assis";
+import "std/binary.assis";
+import "std/str.assis";
+import "std/searchindex.assis";
+import "corpus.assis";
+import "termos.assis";
+
+// Índice do corpus: guarda em <corpus>/.webassis o índice invertido
+// (ASIX 1, std/searchindex) e o catálogo de páginas (número, caminho, título).
+// A busca lê os dois, consulta o índice e reordena com o título.
+// Nenhuma consulta é gravada: não existe histórico nem registro de buscas.
+
+public const OK:int=0;
+public const SEM_PAGINAS:int=30;
+public const MUITAS_PAGINAS:int=31;
+public const SEM_INDICE:int=32;
+public const INDICE_INVALIDO:int=33;
+public const FALHA_GRAVAR:int=34;
+public const SEM_MEMORIA:int=13;
+public const CONSULTA_INVALIDA:int=35;
+
+/// Resultados por página da busca.
+public const POR_PAGINA:int=10;
+/// Máximo de resultados considerados (limite do índice).
+public const MAX_RESULTADOS:int=256;
+
+safe fn caminho_dados(borrow raiz:slice<byte>,borrow nome:slice<byte>):String{
+    let c:String=new String();
+    c.push(raiz);c.push("/.webassis");
+    if(len(nome)>0){c.push("/");c.push(nome);}
+    return c;
+}
+
+public safe fn pasta_dados(borrow raiz:slice<byte>):String{return caminho_dados(raiz,utf8(""));}
+public safe fn arquivo_dados(borrow raiz:slice<byte>,borrow nome:slice<byte>):String{return caminho_dados(raiz,nome);}
+
+/// Resumo de uma indexação.
+public final class Relatorio{
+    private let codigo:int;
+    private let paginas:int;
+    private let ignoradas:int;
+    private own avisos:String;
+    fn init(borrow mut self):void{self.avisos=new String();}
+    fn status(borrow self):int{return self.codigo;}
+    fn indexadas(borrow self):int{return self.paginas;}
+    fn puladas(borrow self):int{return self.ignoradas;}
+    /// Uma linha por página ignorada: "caminho: motivo".
+    fn avisos_texto(borrow self):borrow(self) slice<byte>{return self.avisos.as_slice();}
+    fn falhar(borrow mut self,codigo:int):int{self.codigo=codigo;return codigo;}
+    fn contar(borrow mut self):void{self.paginas++;}
+    fn ignorar(borrow mut self,borrow caminho:slice<byte>,borrow motivo:slice<byte>,detalhe:int):void{
+        self.ignoradas++;
+        self.avisos.push(caminho);self.avisos.push(": ");self.avisos.push(motivo);
+        if(detalhe!=0){self.avisos.push(" (código ");self.avisos.push_int(detalhe);self.avisos.push(")");}
+        self.avisos.push("\n");
+    }
+}
+
+safe fn gravar_indice(borrow indice:searchindex::Index,borrow raiz:slice<byte>):bool{
+    let pendente:String=arquivo_dados(raiz,utf8("indice.asix.pendente"));
+    let final:String=arquivo_dados(raiz,utf8("indice.asix"));
+    fs::remove(pendente.as_slice());
+    own arquivo:File=fs::open(pendente.as_slice(),fs::WRITE);
+    if(arquivo==null){return false;}
+    let ok:bool=indice.write(arquivo)==0;
+    if(ok && file_sync(arquivo)!=0){ok=false;}
+    if(file_close(arquivo)!=0){ok=false;}
+    if(ok){ok=fs::rename(pendente.as_slice(),final.as_slice());}
+    if(!ok){fs::remove(pendente.as_slice());}
+    return ok;
+}
+
+safe fn gravar_texto(borrow raiz:slice<byte>,borrow nome:slice<byte>,borrow dados:slice<byte>):bool{
+    let pendente:String=arquivo_dados(raiz,nome);pendente.push(".pendente");
+    let final:String=arquivo_dados(raiz,nome);
+    if(!fs::write_text(pendente.as_slice(),dados)){fs::remove(pendente.as_slice());return false;}
+    if(!fs::rename(pendente.as_slice(),final.as_slice())){fs::remove(pendente.as_slice());return false;}
+    return true;
+}
+
+/// Caminho que pode ir para o catálogo: sem TAB, quebra de linha ou controle.
+safe fn caminho_aceito(borrow caminho:slice<byte>):bool{
+    for(let i:int=0;i<len(caminho);i++){if(int(caminho[i])<32 || caminho[i]==127){return false;}}
+    return true;
+}
+
+/// Indexa todas as páginas .htdl de raiz e publica índice e catálogo em
+/// raiz/.webassis (troca atômica dos arquivos). Refaz tudo a cada chamada.
+public safe fn construir(borrow raiz:slice<byte>,borrow mut relatorio:Relatorio):int{
+    let lista:Array<String>=new Array<String>();
+    if(!corpus::listar(raiz,lista)){return relatorio.falhar(MUITAS_PAGINAS);}
+    if(lista.size()==0){return relatorio.falhar(SEM_PAGINAS);}
+    let pasta:String=pasta_dados(raiz);
+    if(!fs::is_dir(pasta.as_slice()) && !fs::make_dir(pasta.as_slice())){return relatorio.falhar(FALHA_GRAVAR);}
+    own idx:searchindex::Index=searchindex::local_index();
+    if(idx==null || !idx.is_open()){return relatorio.falhar(SEM_MEMORIA);}
+    let catalogo:String=new String();
+    catalogo.push("webassis-catalogo 1\n");
+    let numero:int=0;
+    for(let i:int=0;i<lista.size();i++){
+        borrow relativo:slice<byte>=lista.get(i).as_slice();
+        if(!caminho_aceito(relativo)){relatorio.ignorar(relativo,utf8("nome com caractere de controle"),0);continue;}
+        let completo:String=new String();completo.push(raiz);completo.push("/");completo.push(relativo);
+        own pagina:corpus::Pagina=try_new corpus::Pagina(completo.as_slice());
+        if(pagina==null){return relatorio.falhar(SEM_MEMORIA);}
+        val st:int=pagina.status();
+        if(st==corpus::HTDL_INVALIDO){relatorio.ignorar(relativo,utf8("HTDL inválido"),pagina.status_detalhe());continue;}
+        if(st==corpus::GRANDE_DEMAIS){relatorio.ignorar(relativo,utf8("texto grande demais para o índice"),pagina.status_detalhe());continue;}
+        if(st!=corpus::OK){relatorio.ignorar(relativo,utf8("não consegui ler"),st);continue;}
+        numero++;
+        val colocado:int=idx.upsert(numero,pagina.texto());
+        if(colocado!=0){numero--;relatorio.ignorar(relativo,utf8("o índice recusou o texto"),colocado);continue;}
+        catalogo.push_int(numero);catalogo.push("\t");catalogo.push(relativo);catalogo.push("\t");
+        catalogo.push(pagina.titulo());catalogo.push("\n");
+        relatorio.contar();
+    }
+    if(numero==0){return relatorio.falhar(SEM_PAGINAS);}
+    if(!idx.seal()){return relatorio.falhar(SEM_MEMORIA);}
+    if(!gravar_indice(idx,raiz)){return relatorio.falhar(FALHA_GRAVAR);}
+    if(!gravar_texto(raiz,utf8("catalogo.tsv"),catalogo.as_slice())){return relatorio.falhar(FALHA_GRAVAR);}
+    return OK;
+}
+
+value struct Linha{let numero:int;let caminho_inicio:int;let caminho_fim:int;let titulo_inicio:int;let titulo_fim:int;}
+
+/// Lê as linhas do catálogo em linhas (já alocado com uma vaga por linha). Devolve quantas ou
+/// -código em erro.
+safe fn ler_linhas(borrow d:slice<byte>,borrow mut linhas:*Linha):int{
+    borrow cabecalho:slice<byte>=utf8("webassis-catalogo 1\n");
+    if(!str::starts_with(d,cabecalho)){return -INDICE_INVALIDO;}
+    let total:int=0;
+    let i:int=len(cabecalho);
+    while(i<len(d)){
+        let fim:int=i;
+        while(fim<len(d) && d[fim]!=10){fim++;}
+        let t1:int=i;while(t1<fim && d[t1]!=9){t1++;}
+        let t2:int=t1+1;while(t2<fim && d[t2]!=9){t2++;}
+        if(t1>=fim || t2>=fim){return -INDICE_INVALIDO;}
+        val n:parse::Parsed<int>=parse::parse_i64(slice_of(d,i,t1-i));
+        if(!n.ok || n.value!=total+1){return -INDICE_INVALIDO;}
+        if(total>=len(linhas)){return -INDICE_INVALIDO;}
+        linhas[total]=new Linha(n.value,t1+1,t2,t2+1,fim);
+        total++;
+        i=fim+1;
+    }
+    return total;
+}
+
+/// Catálogo lido de raiz/.webassis/catalogo.tsv.
+public final class Catalogo{
+    private own dados:String;
+    private own linhas:*Linha;
+    private let total:int;
+    private let codigo:int;
+    fn init(borrow mut self,borrow raiz:slice<byte>):void{
+        self.dados=new String();
+        self.linhas=alloc<indice::Linha>(1);
+        let arquivo:String=arquivo_dados(raiz,utf8("catalogo.tsv"));
+        own dados:String=new String();
+        if(!fs::read_text(arquivo.as_slice(),dados)){self.codigo=SEM_INDICE;return;}
+        own linhas:*Linha=try_alloc<indice::Linha>(str::count(dados.as_slice(),utf8("\n"))+1);
+        if(linhas==null){self.codigo=SEM_MEMORIA;return;}
+        val lidas:int=ler_linhas(dados.as_slice(),linhas);
+        if(lidas<0){self.codigo=-lidas;return;}
+        self.dados=move(dados);self.linhas=move(linhas);self.total=lidas;
+        self.codigo=OK;
+    }
+    fn status(borrow self):int{return self.codigo;}
+    fn tamanho(borrow self):int{if(self.codigo!=OK){return 0;}return self.total;}
+    fn valido(borrow self,numero:int):bool{return self.codigo==OK && numero>=1 && numero<=self.total;}
+    fn caminho(borrow self,numero:int):borrow(self) slice<byte>{
+        assert(self.valido(numero));val l:Linha=self.linhas[numero-1];
+        return slice_of(self.dados.as_slice(),l.caminho_inicio,l.caminho_fim-l.caminho_inicio);
+    }
+    fn titulo(borrow self,numero:int):borrow(self) slice<byte>{
+        assert(self.valido(numero));val l:Linha=self.linhas[numero-1];
+        return slice_of(self.dados.as_slice(),l.titulo_inicio,l.titulo_fim-l.titulo_inicio);
+    }
+}
+
+/// Um resultado: número da página, pontos e posição (byte) do primeiro
+/// termo no texto extraído da página.
+public value struct Resultado{let numero:int;let pontos:int;let posicao:int;}
+
+/// Pontos extras por termo da consulta que aparece no título.
+public const BONUS_TITULO:int=8;
+
+pure fn antes(a:Resultado,b:Resultado):bool{
+    return a.pontos>b.pontos || (a.pontos==b.pontos && a.numero<b.numero);
+}
+
+/// Busca no índice de raiz. Primeiro exige todos os termos; se nada
+/// aparecer, aceita qualquer termo e marca a busca como parcial.
+public final class Busca{
+    private own catalogo:Catalogo;
+    private own achados:*Resultado;
+    private let total:int;
+    private let codigo:int;
+    private let qualquer:bool;
+    fn init(borrow mut self,borrow raiz:slice<byte>,borrow consulta:slice<byte>):void{
+        self.achados=alloc<indice::Resultado>(MAX_RESULTADOS);
+        self.catalogo=new Catalogo(raiz);
+        if(self.catalogo.status()!=OK){self.codigo=self.catalogo.status();return;}
+        val n_termos:int=termos::contar(consulta);
+        if(n_termos==0 || len(consulta)>2048 || unicode::error(consulta)>=0){self.codigo=CONSULTA_INVALIDA;return;}
+        own idx:searchindex::Index=searchindex::local_index();
+        if(idx==null || !idx.is_open()){self.codigo=SEM_MEMORIA;return;}
+        let arquivo:String=arquivo_dados(raiz,utf8("indice.asix"));
+        own f:File=fs::open(arquivo.as_slice(),fs::READ);
+        if(f==null){self.codigo=SEM_INDICE;return;}
+        val lido:int=idx.read(f);
+        file_close(f);
+        if(lido!=0){self.codigo=INDICE_INVALIDO;return;}
+        own hits:*searchindex::Hit=alloc<searchindex::Hit>(MAX_RESULTADOS);
+        let n:int=idx.query(consulta,1,0,hits);
+        if(n==0 && n_termos>1){n=idx.query(consulta,2,0,hits);self.qualquer=true;}
+        if(n<0){self.codigo=CONSULTA_INVALIDA;return;}
+        for(let i:int=0;i<n;i++){
+            val h:searchindex::Hit=hits[i];
+            if(!self.catalogo.valido(h.doc)){self.codigo=INDICE_INVALIDO;return;}
+            val bonus:int=BONUS_TITULO*termos::no_texto(consulta,self.catalogo.titulo(h.doc));
+            val r:Resultado=new Resultado(h.doc,h.score+bonus,h.position);
+            // Inserção estável: o índice já entrega por frequência.
+            let j:int=self.total;
+            while(j>0 && antes(r,self.achados[j-1])){self.achados[j]=self.achados[j-1];j--;}
+            self.achados[j]=r;
+            self.total++;
+        }
+        self.codigo=OK;
+    }
+    fn status(borrow self):int{return self.codigo;}
+    fn tamanho(borrow self):int{return self.total;}
+    /// true se nenhuma página tinha todos os termos e a busca aceitou qualquer um.
+    fn parcial(borrow self):bool{return self.qualquer;}
+    fn resultado(borrow self,i:int):Resultado{assert(i>=0 && i<self.total);return self.achados[i];}
+    fn paginas_no_indice(borrow self):int{return self.catalogo.tamanho();}
+    fn caminho(borrow self,numero:int):borrow(self) slice<byte>{return self.catalogo.caminho(numero);}
+    fn titulo(borrow self,numero:int):borrow(self) slice<byte>{return self.catalogo.titulo(numero);}
+}

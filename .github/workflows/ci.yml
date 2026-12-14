@@ -1,0 +1,84 @@
+name: WebAssis
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      # actions/checkout não aceita repositórios com objetos SHA-256, então o checkout é manual.
+      - name: Checkout (repositório SHA-256)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin https://github.com/${{ github.repository }}
+          git fetch -q --depth 1 origin "${{ github.event.pull_request.head.ref || github.ref_name }}"
+          git checkout -q FETCH_HEAD
+      - name: Compilador AssisScript (master)
+        uses: actions/checkout@v4
+        with:
+          repository: Vibe-O-Coder/AssisScript
+          ref: master
+          path: .assisscript
+      - name: HTDL (main)
+        uses: actions/checkout@v4
+        with:
+          repository: Vibe-O-Coder/Hypertext-Div-Language-HTDL-
+          ref: main
+          path: .htdl
+      - run: make -C .assisscript -B bin/assis
+      - name: Testes da WebAssis
+        run: python3 tests/test-webassis.py
+      - name: Exemplo e build para Windows
+        run: |
+          python3 tools/construir.py
+          ./webassis indexar exemplos/corpus
+          ./webassis inicio exemplos/corpus
+          ./webassis buscar exemplos/corpus "navegador privado"
+          python3 tools/construir.py --windows
+      # O AssisBrowser desenha as páginas geradas: confere que abrem e guarda os PNGs.
+      - name: FluxStyle, SansSCript e AssisBrowser (main, SHA-256)
+        run: |
+          for par in FluxStyle-FS-:.fluxstyle SansSCript-SSC-:.sanscript AssisBrowser:.assisbrowser; do
+            repo=${par%%:*}; pasta=${par##*:}
+            git init -q --object-format=sha256 $pasta
+            git -C $pasta fetch -q --depth 1 https://github.com/Vibe-O-Coder/$repo main
+            git -C $pasta checkout -q FETCH_HEAD
+          done
+      - name: Páginas no AssisBrowser
+        run: |
+          export ASSIS_PATH=$PWD/.assisbrowser:$PWD/.htdl:$PWD/.fluxstyle:$PWD/.sanscript
+          .assisscript/bin/assis build .assisbrowser/assisbrowser.assis -o assisbrowser
+          ./assisbrowser exemplos/corpus/.webassis/inicio.htdl --png inicio.png
+          ./assisbrowser exemplos/corpus/.webassis/busca.htdl --png busca.png
+          ./assisbrowser exemplos/corpus/.webassis/busca.htdl --texto
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paginas-png
+          path: |
+            inicio.png
+            busca.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webassis-windows
+          path: webassis.exe
+  windows:
+    needs: linux
+    runs-on: windows-latest
+    steps:
+      - name: Checkout (repositório SHA-256)
+        shell: bash
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin https://github.com/${{ github.repository }}
+          git fetch -q --depth 1 origin "${{ github.event.pull_request.head.ref || github.ref_name }}"
+          git checkout -q FETCH_HEAD
+      - uses: actions/download-artifact@v4
+        with:
+          name: webassis-windows
+      - name: Indexar e buscar no Windows
+        shell: bash
+        run: |
+          ./webassis.exe indexar exemplos/corpus
+          ./webassis.exe buscar exemplos/corpus "pão de queijo" | tee saida.txt
+          grep -q "Pão de queijo mineiro" saida.txt
+          test -f exemplos/corpus/.webassis/busca.htdl
