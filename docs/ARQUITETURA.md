@@ -3,7 +3,7 @@
 Fase 6 do roadmap do ecossistema:
 busca bonita como o Google e privada como o DuckDuckGo.
 
-## O que existe (0.2)
+## O que existe (0.3)
 
 ```
 pasta/*.htdl ──corpus──▶ título + texto ──radicais──▶ fluxo de radicais ──searchindex──▶ indice.asix
@@ -40,10 +40,20 @@ consulta ──radicais──▶ grupos ──▶ Index.query (todas → parecid
   peso 0,7 (`privado`→`priv` acha `privac`). Etapa 3, só se a 2 não achar
   nada e houver 2+ palavras: qualquer grupo. O índice aceita 16 termos por
   consulta, então grupos grandes viram várias consultas.
+- **Frase** (`"..."`, aspas retas ou curvas): os radicais das palavras, em
+  ordem, vão ao modo 3 do `Index.query` (tokens vizinhos no fluxo de
+  radicais), até 16 palavras. A frase é um grupo que exige a página nas três
+  etapas; quantas vezes aparece é o tf dela no BM25, e as páginas que a têm
+  dão o idf. Uma palavra sozinha entre aspas é um grupo comum que não ganha
+  radicais parecidos na etapa 2.
+- **Exclusão** (`-palavra`, hífen depois de espaço, aspas ou no começo): o
+  radical é procurado na linha de `frequencias.tsv` de cada página achada, e a
+  página sai antes de decidir se a etapa achou algo. Consulta só com exclusões
+  é recusada.
 - **Ranking**: BM25 (k1 = 1,2; b = 0,75) com idf `ln(1 + (N − df + 0,5)/(df + 0,5))`
   e tamanho da página em palavras; por grupo vale o melhor radical. Palavra da
-  consulta no título soma 1,5 × idf. Empate: número menor primeiro.
-- **Trecho**: ~240 bytes em volta da primeira palavra cujo radical casou,
+  consulta no título soma 1,5 × idf (a frase, se aparecer inteira e seguida no título). Empate: número menor primeiro.
+- **Trecho**: ~240 bytes em volta da primeira frase ou palavra cujo radical casou,
   pulando o primeiro cabeçalho quando ele repete o título; as palavras que
   casaram, na forma da página, vão em `<div type="strong">`.
 - **Páginas**: HTDL 0.2, sem scripts. Só links relativos com `[A-Za-z0-9._/-]`;
@@ -63,6 +73,8 @@ consulta ──radicais──▶ grupos ──▶ Index.query (todas → parecid
 - O cruzamento de grupos com prefixo usa até 256 páginas por consulta ao
   índice (o limite do `std/searchindex`); em corpus grande, um prefixo muito
   comum pode deixar páginas de fora.
+- A busca de frase usa até 256 páginas por frase (o limite do
+  `std/searchindex`). `-palavra*` exclui só o radical, sem prefixo.
 - Cabeçalhos e texto de links ainda não têm peso próprio: o `std/htdlsearch`
   entrega o texto do corpo sem estrutura.
 - O índice é refeito inteiro a cada `indexar`; `apply` incremental do exemplo
@@ -76,9 +88,8 @@ consulta ──radicais──▶ grupos ──▶ Index.query (todas → parecid
 2. **Integração no AssisBrowser**: barra de endereço com busca padrão
    WebAssis (Google e DuckDuckGo como opções explícitas, sem fallback
    silencioso, doc 08 dos rascunhos HTDL), formulário de busca funcionando.
-3. **Relevância**: radicais, prefixo e BM25 vieram na 0.2. Falta peso para
-   cabeçalhos e texto de links, busca de frase (`"..."`, modo 3 do índice) e
-   correção de grafia.
+3. **Relevância**: radicais, prefixo e BM25 vieram na 0.2; frase e exclusão,
+   na 0.3. Falta peso para cabeçalhos e texto de links e correção de grafia.
 4. **Rastreador** (`std/crawlfrontier`, `std/robots`): seguir links entre
    páginas HTDL respeitando robots, com limites por domínio. Depende da camada
    de rede do navegador (fase 4 do roadmap).

@@ -159,27 +159,75 @@ public safe fn forma(borrow palavra:slice<byte>,borrow mut out:String):void{
 }
 
 /// Radicais procurados numa busca: servem para achar e destacar as palavras
-/// do texto da página que casaram com a consulta.
+/// do texto da página que casaram com a consulta. Frases ("pão de queijo")
+/// casam só com as palavras seguidas, na mesma ordem.
 public final class Alvos{
     private own radicais:collections::StringSet;
-    fn init(borrow mut self):void{self.radicais=new collections::StringSet();}
+    // Cada frase: radicais separados por um espaço.
+    private own frases:Array<String>;
+    fn init(borrow mut self):void{self.radicais=new collections::StringSet();self.frases=new Array<String>();}
     fn incluir(borrow mut self,borrow r:slice<byte>):void{self.radicais.add(r);}
-    fn tamanho(borrow self):int{return self.radicais.size();}
+    fn incluir_frase(borrow mut self,borrow radicais_da_frase:slice<byte>):void{
+        let s:String=new String();s.push(radicais_da_frase);
+        self.frases.push(s.copy());
+    }
+    fn tamanho(borrow self):int{return self.radicais.size()+self.frases.size();}
     fn tem(borrow self,borrow r:slice<byte>):bool{return self.radicais.has(r);}
     /// A palavra casa com algum radical procurado.
     fn casa(borrow self,borrow palavra:slice<byte>):bool{
         let r:String=radical_de(palavra);
         return self.radicais.has(r.as_slice());
     }
+    /// Se alguma frase começa na palavra t de texto, devolve o fim da frase
+    /// (até ate); senão -1.
+    fn frase_em(borrow self,borrow texto:slice<byte>,t:termos::Trecho,ate:int):int{
+        if(self.frases.size()==0){return -1;}
+        let primeiro:String=radical_de(slice_of(texto,t.inicio,t.fim-t.inicio));
+        if(primeiro.size()==0){return -1;}
+        for(let k:int=0;k<self.frases.size();k++){
+            borrow f:slice<byte>=self.frases.get(k).as_slice();
+            // Primeiro radical da frase.
+            let a:int=0;
+            while(a<len(f) && f[a]!=' '){a++;}
+            if(!str::equals(slice_of(f,0,a),primeiro.as_slice())){continue;}
+            let fim:int=t.fim;
+            let c:int=t.fim;
+            let ok:bool=true;
+            while(a<len(f)){
+                val i:int=a+1;
+                let b:int=i;
+                while(b<len(f) && f[b]!=' '){b++;}
+                // Próxima palavra do texto com radical (pula as que não têm).
+                let achou:bool=false;
+                while(c<ate){
+                    val w:termos::Trecho=termos::proximo(texto,c);
+                    if(w.inicio==w.fim || w.fim>ate){break;}
+                    c=w.fim;
+                    let r:String=radical_de(slice_of(texto,w.inicio,w.fim-w.inicio));
+                    if(r.size()==0){continue;}
+                    achou=str::equals(r.as_slice(),slice_of(f,i,b-i));
+                    fim=w.fim;
+                    break;
+                }
+                if(!achou){ok=false;break;}
+                a=b;
+            }
+            if(ok){return fim;}
+        }
+        return -1;
+    }
 }
 
-/// Primeira palavra de texto[de..ate) cujo radical está em alvos.
+/// Primeira ocorrência em texto[de..ate) de uma frase procurada (o trecho
+/// cobre a frase inteira) ou de uma palavra cujo radical está em alvos.
 /// inicio==fim==ate quando não há.
 public safe fn ocorrencia(borrow alvos:Alvos,borrow texto:slice<byte>,de:int,ate:int):termos::Trecho{
     let c:int=de;
     while(c<ate && c<len(texto)){
         val t:termos::Trecho=termos::proximo(texto,c);
         if(t.inicio==t.fim || t.fim>ate){break;}
+        val fim_frase:int=alvos.frase_em(texto,t,ate);
+        if(fim_frase>0){return new termos::Trecho(t.inicio,fim_frase);}
         if(alvos.casa(slice_of(texto,t.inicio,t.fim-t.inicio))){return t;}
         c=t.fim;
     }

@@ -5,9 +5,10 @@ os resultados numa página HTDL + **FluxStyle** que abre no
 [AssisBrowser](https://github.com/Vibe-O-Coder/AssisBrowser). É escrita em
 AssisScript. A meta: bonita como o Google, privada como o DuckDuckGo.
 
-> **Estado: 0.2.0.** Busca local: indexa as páginas `.htdl` de uma pasta do
+> **Estado: 0.3.0.** Busca local: indexa as páginas `.htdl` de uma pasta do
 > seu computador e responde consultas no terminal e numa página de resultados.
-> A 0.2 trouxe radicais em português, busca por prefixo e ordem por BM25.
+> A 0.2 trouxe radicais em português, busca por prefixo e ordem por BM25; a
+> 0.3, busca de frase entre aspas e exclusão com `-palavra`.
 > Ainda sem servidor, sem rastreador da web e sem integração com a barra do
 > navegador. O plano está em [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
 
@@ -36,6 +37,8 @@ python3 tools/construir.py --windows                     # gera webassis.exe
 ./webassis buscar exemplos/corpus "navegador privado"    # terminal + .webassis/busca.htdl
 ./webassis buscar exemplos/corpus "pão de queijo" --texto
 ./webassis buscar exemplos/corpus "privaci*" --texto     # prefixo
+./webassis buscar exemplos/corpus '"navegador privado"' --texto   # frase
+./webassis buscar exemplos/corpus "queijo -café" --texto # sem a palavra café
 ./webassis buscar exemplos/corpus htdl --pagina 2
 ./webassis inicio exemplos/corpus                        # .webassis/inicio.htdl
 assisbrowser exemplos/corpus/.webassis/busca.htdl --janela
@@ -54,10 +57,19 @@ acentos Latin-1 não importam (`navegadores` acha `navegador`, `cafe` acha
    (`privado` acha `privacidade`), com aviso;
 3. se ainda nada, páginas com pelo menos uma palavra, com aviso.
 
-`palavra*` pede prefixo de propósito: `privaci*` acha `privacidade` e
-`Privacidade`. A ordem é BM25 (palavra rara pesa mais, página curta pesa mais
+Na consulta:
+
+- `palavra*` pede prefixo de propósito: `privaci*` acha `privacidade` e
+  `Privacidade`.
+- `"duas palavras"` (aspas retas ou curvas) exige as palavras seguidas, nessa
+  ordem, ainda pelo radical: `"navegadores privados"` acha `navegador privado`.
+  Uma palavra sozinha entre aspas não busca parecidas.
+- `-palavra` tira as páginas que têm a palavra, em todas as etapas. O hífen
+  precisa vir depois de espaço: `e-mail` continua sendo `e mail`.
+
+A ordem é BM25 (palavra rara pesa mais, página curta pesa mais
 que longa com o mesmo número de ocorrências) com peso extra para palavra no
-título. O trecho destaca as palavras que casaram, na forma em que estão na
+título (frase no título também). O trecho destaca as palavras e frases que casaram, na forma em que estão na
 página. São 10 resultados por página, até 256 no total.
 
 ## Organização

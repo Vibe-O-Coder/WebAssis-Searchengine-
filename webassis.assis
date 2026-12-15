@@ -16,7 +16,7 @@ import "motor/indice.assis";
 import "motor/pagina.assis";
 
 safe fn ajuda():void{
-    print("WebAssis 0.2.0 — busca local e privada para páginas HTDL");
+    print("WebAssis 0.3.0 — busca local e privada para páginas HTDL");
     print("");
     print("Uso:");
     print("  webassis indexar <pasta>                 indexa as páginas .htdl da pasta");
@@ -27,7 +27,11 @@ safe fn ajuda():void{
     print("  --pagina <n>      página de resultados (10 por página, padrão 1)");
     print("  --texto           só mostra os resultados no terminal, sem gerar página");
     print("");
-    print("Na consulta, palavra* busca o prefixo. Plural, gênero e acentos não importam.");
+    print("Na consulta:");
+    print("  palavra*          palavras que começam assim");
+    print("  \"duas palavras\"   as palavras seguidas, nessa ordem");
+    print("  -palavra          tira as páginas que têm a palavra");
+    print("Plural, gênero e acentos não importam.");
     print("");
     print("O índice e as páginas geradas ficam em <pasta>/.webassis/.");
     print("Abra-as no AssisBrowser: assisbrowser <pasta>/.webassis/busca.htdl --janela");
@@ -43,7 +47,7 @@ safe fn explicar(codigo:int):void{
     else if(codigo==indice::INDICE_ANTIGO){print("webassis: o índice é de uma versão anterior. Rode: webassis indexar <pasta>");}
     else if(codigo==indice::INDICE_INVALIDO){print("webassis: índice corrompido ou de outra versão. Rode: webassis indexar <pasta>");}
     else if(codigo==indice::FALHA_GRAVAR){print("webassis: não consegui gravar em <pasta>/.webassis.");}
-    else if(codigo==indice::CONSULTA_INVALIDA){print("webassis: consulta vazia, longa demais ou com UTF-8 inválido.");}
+    else if(codigo==indice::CONSULTA_INVALIDA){print("webassis: a consulta precisa de uma palavra para procurar (só -palavra não basta), até 2048 bytes de UTF-8 válido.");}
     else if(codigo==indice::SEM_MEMORIA){print("webassis: memória insuficiente.");}
     else{print("webassis: falha",codigo);}
 }
