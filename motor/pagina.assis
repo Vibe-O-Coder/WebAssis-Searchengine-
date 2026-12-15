@@ -201,6 +201,12 @@ public final class Resultados{
         if(total==0){
             self.out.push("      <div type=\"paragraph\" class=\"aviso\">Nenhuma página do corpus tem “");escapar(self.out,consulta);
             self.out.push("”. Confira a grafia ou use menos palavras.</div>\n");
+        }else if(busca.com_correcao()){
+            self.out.push("      <div type=\"paragraph\" class=\"aviso\">Mostrando resultados para “");escapar(self.out,busca.corrigida_texto());
+            self.out.push("”. Nenhuma página tem “");escapar(self.out,consulta);self.out.push("”.</div>\n");
+            if(busca.parcial()){
+                self.out.push("      <div type=\"paragraph\" class=\"aviso\">Nenhuma página tem todas as palavras. Mostrando páginas com pelo menos uma delas.</div>\n");
+            }
         }else if(busca.parcial()){
             self.out.push("      <div type=\"paragraph\" class=\"aviso\">Nenhuma página tem todas as palavras. Mostrando páginas com pelo menos uma delas.</div>\n");
         }else if(busca.aproximada()){

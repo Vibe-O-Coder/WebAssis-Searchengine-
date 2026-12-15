@@ -340,6 +340,37 @@ class Corpus(unittest.TestCase):
         rodar('indexar', self.corpus)
         self.assertIn('só -palavra não basta', rodar('buscar', self.corpus, '-café', codigo=1))
 
+    def test_corrige_grafia(self):
+        rodar('indexar', self.corpus)
+        saida = rodar('buscar', self.corpus, 'navgador', '--texto')
+        self.assertIn('Mostrando resultados para: navegador', saida)
+        self.assertIn('1. AssisBrowser, o navegador privado', saida)
+        # Troca de letras vizinhas conta como uma edição; o resto da consulta fica.
+        saida = rodar('buscar', self.corpus, 'pão de qeuijo -mineiro', '--texto')
+        self.assertIn('Mostrando resultados para: pão de queijo -mineiro', saida)
+        rodar('buscar', self.corpus, 'navgador')
+        fonte = self.dados('busca.htdl').read_text(encoding='utf-8')
+        self.assertIn('Mostrando resultados para “navegador”', fonte)
+        self.assertIn('value="navgador"', fonte)
+        self.assertEqual(validar(self.dados('busca.htdl')), (0, ''))
+
+    def test_sem_correcao_quando_a_palavra_existe(self):
+        rodar('indexar', self.corpus)
+        self.assertNotIn('Mostrando resultados para', rodar('buscar', self.corpus, 'navegador', '--texto'))
+        # Longe demais de qualquer palavra, palavra curta ou entre aspas: não corrige.
+        self.assertIn('Nenhum resultado', rodar('buscar', self.corpus, 'nvgdr', '--texto'))
+        self.assertIn('Nenhum resultado', rodar('buscar', self.corpus, 'pai', '--texto'))
+        self.assertIn('Nenhum resultado', rodar('buscar', self.corpus, '"navgador"', '--texto'))
+
+    def test_correcao_prefere_palavra_mais_comum(self):
+        (self.corpus / 'a.htdl').write_text(pagina('Mapa', 'Uma trilha leva ao rio.'), encoding='utf-8')
+        (self.corpus / 'b.htdl').write_text(pagina('Mapa', 'A trilha sobe o morro.'), encoding='utf-8')
+        (self.corpus / 'c.htdl').write_text(pagina('Mapa', 'Uma grilha de ferro.'), encoding='utf-8')
+        rodar('indexar', self.corpus)
+        saida = rodar('buscar', self.corpus, 'drilha', '--texto')
+        self.assertIn('Mostrando resultados para: trilha', saida)
+        self.assertIn('2 resultado(s)', saida)
+
     def test_cabecalho_pesa_na_ordem(self):
         (self.corpus / 'a.htdl').write_text(pagina_com_secoes(
             'Bichos do quintal', (None, 'Tem um jabuti perto da horta. Outro jabuti dorme no muro.')), encoding='utf-8')
