@@ -4,7 +4,8 @@ import "std/binary.assis";
 import "std/str.assis";
 import "std/htdlsearch.assis";
 
-// Corpus local: lista as páginas HTDL de uma pasta e extrai título e texto.
+// Corpus local: lista as páginas HTDL de uma pasta e extrai título,
+// cabeçalhos e texto.
 // Nada aqui abre rede, segue links ou executa scripts de página.
 
 public const OK:int=0;
@@ -69,16 +70,60 @@ public safe fn listar(borrow raiz:slice<byte>,borrow mut saida:Array<String>):bo
 
 pure fn espaco(c:byte):bool{return c==32 || c==9 || c==10 || c==13;}
 
+/// Cabeçalhos guardados por página e bytes de texto deles, no total.
+public const MAX_CABECALHOS:int=32;
+public const MAX_CABECALHOS_BYTES:int=1024;
+
+pure fn mesmo(a:doctree::NodeId,b:doctree::NodeId):bool{
+    return a.instance==b.instance && a.slot==b.slot && a.generation==b.generation;
+}
+
+/// Acrescenta em out o texto de todos os nós de texto dentro de no (em
+/// ordem), com espaços colapsados, até limite bytes. Devolve false se cortou.
+safe fn juntar(borrow arvore:doctree::Tree,no:doctree::NodeId,borrow mut out:binary::Buffer,limite:int):bool{
+    let pendente:bool=false;
+    own um:*byte=alloc<byte>(1);
+    let n:doctree::NodeId=arvore.first_child(no);
+    while(!doctree::absent(n)){
+        if(arvore.kind(n)==2){
+            for(let i:int=0;i<htdl::value_size(arvore,n);i++){
+                val c:byte=htdl::value_byte(arvore,n,i);
+                if(espaco(c)){pendente=out.size()>0;}
+                else{
+                    if(out.size()+2>limite){return false;}
+                    if(pendente){out.append(utf8(" "));pendente=false;}
+                    um[0]=c;out.append(slice_of(um,0,1));
+                }
+            }
+        }
+        // Próximo nó em pré-ordem, sem sair de no.
+        val filho:doctree::NodeId=arvore.first_child(n);
+        if(!doctree::absent(filho)){n=filho;pendente=pendente || out.size()>0;continue;}
+        let proximo:doctree::NodeId=arvore.next_sibling(n);
+        while(doctree::absent(proximo)){
+            n=arvore.parent(n);
+            if(doctree::absent(n) || mesmo(n,no)){return true;}
+            proximo=arvore.next_sibling(n);
+        }
+        // Elementos vizinhos (link, strong...) ficam separados por espaço.
+        pendente=pendente || out.size()>0;
+        n=proximo;
+    }
+    return true;
+}
+
 /// Título (com espaços colapsados) e texto visível do corpo de uma página.
 public final class Pagina{
     private let codigo:int;
     private let detalhe:int;
     private own titulo_texto:String;
     private own corpo:String;
+    private own cabecalhos_texto:String;
 
     fn init(borrow mut self,borrow caminho:slice<byte>):void{
         self.titulo_texto=new String();
         self.corpo=new String();
+        self.cabecalhos_texto=new String();
         self.codigo=ARQUIVO_AUSENTE;
         own fonte:binary::Buffer=new binary::Buffer();
         if(!fs::read_binary(caminho,fonte)){return;}
@@ -95,25 +140,24 @@ public final class Pagina{
         borrow arvore:doctree::Tree=documento.nodes();
         val titulo:doctree::NodeId=htdl::query(arvore,3,utf8(""),new doctree::NodeId());
         if(!doctree::absent(titulo)){
-            let pendente:bool=false;
-            let no:doctree::NodeId=arvore.first_child(titulo);
             own acumulado:binary::Buffer=new binary::Buffer();
-            own um:*byte=alloc<byte>(1);
-            while(!doctree::absent(no)){
-                if(arvore.kind(no)==2){
-                    for(let i:int=0;i<htdl::value_size(arvore,no);i++){
-                        val c:byte=htdl::value_byte(arvore,no,i);
-                        if(espaco(c)){pendente=acumulado.size()>0;}
-                        else{
-                            if(pendente){acumulado.append(utf8(" "));pendente=false;}
-                            um[0]=c;acumulado.append(slice_of(um,0,1));
-                        }
-                    }
-                }
-                no=arvore.next_sibling(no);
-            }
+            juntar(arvore,titulo,acumulado,65536);
             // O parser já validou o UTF-8; append só recusaria texto inválido.
             self.titulo_texto.append(acumulado.as_slice());
+        }
+        // Cabeçalhos do corpo, em ordem, um por linha.
+        let cab:doctree::NodeId=htdl::query(arvore,8,utf8(""),new doctree::NodeId());
+        let n_cab:int=0;
+        while(!doctree::absent(cab) && n_cab<MAX_CABECALHOS){
+            own um:binary::Buffer=new binary::Buffer();
+            val inteiro:bool=juntar(arvore,cab,um,MAX_CABECALHOS_BYTES);
+            if(!inteiro || self.cabecalhos_texto.size()+um.size()+1>MAX_CABECALHOS_BYTES){break;}
+            if(um.size()>0){
+                if(n_cab>0){self.cabecalhos_texto.push("\n");}
+                self.cabecalhos_texto.append(um.as_slice());
+                n_cab++;
+            }
+            cab=htdl::query(arvore,8,utf8(""),cab);
         }
         self.codigo=OK;
     }
@@ -121,4 +165,6 @@ public final class Pagina{
     fn status_detalhe(borrow self):int{return self.detalhe;}
     fn titulo(borrow self):borrow(self) slice<byte>{return self.titulo_texto.as_slice();}
     fn texto(borrow self):borrow(self) slice<byte>{return self.corpo.as_slice();}
+    /// Texto dos cabeçalhos do corpo (type="heading"), um por linha.
+    fn cabecalhos(borrow self):borrow(self) slice<byte>{return self.cabecalhos_texto.as_slice();}
 }

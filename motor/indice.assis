@@ -191,7 +191,7 @@ public safe fn construir(borrow raiz:slice<byte>,borrow mut relatorio:Relatorio)
     if(idx==null || !idx.is_open()){return relatorio.falhar(SEM_MEMORIA);}
     own vocab:Vocabulario=new Vocabulario();
     let catalogo:String=new String();
-    catalogo.push("webassis-catalogo 2\n");
+    catalogo.push("webassis-catalogo 3\n");
     let frequencias:String=new String();
     frequencias.push("webassis-frequencias 1\n");
     let numero:int=0;
@@ -213,7 +213,8 @@ public safe fn construir(borrow raiz:slice<byte>,borrow mut relatorio:Relatorio)
         if(colocado!=0){numero--;relatorio.ignorar(relativo,utf8("o índice recusou o texto"),colocado);continue;}
         vocab.pagina(tf);
         catalogo.push_int(numero);catalogo.push("\t");catalogo.push(relativo);catalogo.push("\t");
-        catalogo.push(pagina.titulo());catalogo.push("\t");catalogo.push_int(palavras);catalogo.push("\n");
+        catalogo.push(pagina.titulo());catalogo.push("\t");catalogo.push_int(palavras);catalogo.push("\t");
+        radicais_dos_cabecalhos(pagina.cabecalhos(),catalogo);catalogo.push("\n");
         frequencias.push_int(numero);
         for(let k:int=0;k<tf.size();k++){
             frequencias.push(" ");frequencias.push(tf.key_at(k));frequencias.push(" ");frequencias.push_int(tf.value_at(k));
@@ -231,7 +232,33 @@ public safe fn construir(borrow raiz:slice<byte>,borrow mut relatorio:Relatorio)
     return OK;
 }
 
-value struct Linha{let numero:int;let caminho_inicio:int;let caminho_fim:int;let titulo_inicio:int;let titulo_fim:int;let palavras:int;}
+/// Radicais dos cabeçalhos (um por linha em texto), separados por espaço;
+/// entre um cabeçalho e outro vai " | ", para uma frase não atravessar os dois.
+safe fn radicais_dos_cabecalhos(borrow texto:slice<byte>,borrow mut out:String):void{
+    let inicio:int=0;
+    let primeiro:bool=true;
+    while(inicio<len(texto)){
+        let fim:int=inicio;
+        while(fim<len(texto) && texto[fim]!=10){fim++;}
+        borrow linha:slice<byte>=slice_of(texto,inicio,fim-inicio);
+        let c:int=0;
+        let algum:bool=false;
+        while(c<len(linha)){
+            val t:termos::Trecho=termos::proximo(linha,c);
+            if(t.inicio==t.fim){break;}
+            c=t.fim;
+            let r:String=radicais::radical_de(slice_of(linha,t.inicio,t.fim-t.inicio));
+            if(r.size()==0){continue;}
+            if(!algum && !primeiro){out.push(" | ");}
+            else if(algum){out.push(" ");}
+            out.push(r.as_slice());
+            algum=true;primeiro=false;
+        }
+        inicio=fim+1;
+    }
+}
+
+value struct Linha{let numero:int;let caminho_inicio:int;let caminho_fim:int;let titulo_inicio:int;let titulo_fim:int;let palavras:int;let cab_inicio:int;let cab_fim:int;}
 
 safe fn tab_depois(borrow d:slice<byte>,de:int,fim:int):int{
     let i:int=de;
@@ -242,8 +269,8 @@ safe fn tab_depois(borrow d:slice<byte>,de:int,fim:int):int{
 /// Lê as linhas do catálogo em linhas (já alocado com uma vaga por linha). Devolve quantas ou
 /// -código em erro.
 safe fn ler_linhas(borrow d:slice<byte>,borrow mut linhas:*Linha):int{
-    if(str::starts_with(d,utf8("webassis-catalogo 1\n"))){return -INDICE_ANTIGO;}
-    borrow cabecalho:slice<byte>=utf8("webassis-catalogo 2\n");
+    if(str::starts_with(d,utf8("webassis-catalogo 1\n")) || str::starts_with(d,utf8("webassis-catalogo 2\n"))){return -INDICE_ANTIGO;}
+    borrow cabecalho:slice<byte>=utf8("webassis-catalogo 3\n");
     if(!str::starts_with(d,cabecalho)){return -INDICE_INVALIDO;}
     let total:int=0;
     let i:int=len(cabecalho);
@@ -253,13 +280,14 @@ safe fn ler_linhas(borrow d:slice<byte>,borrow mut linhas:*Linha):int{
         val t1:int=tab_depois(d,i,fim);
         val t2:int=tab_depois(d,t1+1,fim);
         val t3:int=tab_depois(d,t2+1,fim);
-        if(t1>=fim || t2>=fim || t3>=fim){return -INDICE_INVALIDO;}
+        val t4:int=tab_depois(d,t3+1,fim);
+        if(t1>=fim || t2>=fim || t3>=fim || t4>=fim){return -INDICE_INVALIDO;}
         val n:parse::Parsed<int>=parse::parse_i64(slice_of(d,i,t1-i));
         if(!n.ok || n.value!=total+1){return -INDICE_INVALIDO;}
-        val p:parse::Parsed<int>=parse::parse_i64(slice_of(d,t3+1,fim-t3-1));
+        val p:parse::Parsed<int>=parse::parse_i64(slice_of(d,t3+1,t4-t3-1));
         if(!p.ok || p.value<0){return -INDICE_INVALIDO;}
         if(total>=len(linhas)){return -INDICE_INVALIDO;}
-        linhas[total]=new Linha(n.value,t1+1,t2,t2+1,t3,p.value);
+        linhas[total]=new Linha(n.value,t1+1,t2,t2+1,t3,p.value,t4+1,fim);
         total++;
         i=fim+1;
     }
@@ -297,6 +325,11 @@ public final class Catalogo{
     fn titulo(borrow self,numero:int):borrow(self) slice<byte>{
         assert(self.valido(numero));val l:Linha=self.linhas[numero-1];
         return slice_of(self.dados.as_slice(),l.titulo_inicio,l.titulo_fim-l.titulo_inicio);
+    }
+    /// Radicais dos cabeçalhos da página (" | " entre um cabeçalho e outro).
+    fn cabecalhos(borrow self,numero:int):borrow(self) slice<byte>{
+        assert(self.valido(numero));val l:Linha=self.linhas[numero-1];
+        return slice_of(self.dados.as_slice(),l.cab_inicio,l.cab_fim-l.cab_inicio);
     }
     /// Quantas palavras o texto da página tem.
     fn palavras(borrow self,numero:int):int{assert(self.valido(numero));return self.linhas[numero-1].palavras;}
@@ -420,6 +453,9 @@ const PESO_EXATO:int=100;
 const PESO_PARECIDO:int=70;
 /// Peso, em centésimos do idf, de um termo da consulta que aparece no título.
 const PESO_TITULO:int=150;
+/// Peso, em centésimos do idf, de um termo que aparece num cabeçalho da página.
+/// Não soma com o do título: vale o maior (o h1 costuma repetir o título).
+const PESO_CABECALHO:int=75;
 /// Radicais parecidos tentados por palavra da consulta.
 const MAX_EXPANSOES:int=32;
 /// Radicais da consulta, contando os parecidos.
@@ -437,7 +473,8 @@ pure fn antes(a:Resultado,b:Resultado):bool{
 ///  2. se nada aparecer, aceita radicais parecidos ("privado" acha "privacidade");
 ///  3. se ainda nada, aceita qualquer palavra e marca a busca como parcial.
 /// Páginas com uma palavra excluída ("-palavra") saem em todas as etapas.
-/// As páginas achadas são ordenadas por BM25, com peso extra para o título.
+/// As páginas achadas são ordenadas por BM25, com peso extra para o título
+/// e, menor, para os cabeçalhos.
 public final class Busca{
     private own catalogo:Catalogo;
     private own achados:*Resultado;
@@ -879,10 +916,32 @@ public final class Busca{
                         if(v>titulo[g]){titulo[g]=v;}
                     }
                 }
+                // Cabeçalhos: já são radicais, separados por espaço.
+                let rc:String=new String();rc.push(" ");rc.push(self.catalogo.cabecalhos(d));rc.push(" ");
+                {
+                    borrow cs:slice<byte>=rc.as_slice();
+                    let i:int=0;
+                    while(i<len(cs)){
+                        while(i<len(cs) && cs[i]==' '){i++;}
+                        let f:int=i;while(f<len(cs) && cs[f]!=' '){f++;}
+                        if(f==i){break;}
+                        val e:int=mapa.get_or(slice_of(cs,i,f-i),-1);
+                        if(e>=0){
+                            let v:f64=idf[e]*f64(PESO_CABECALHO)/100.0;
+                            val g:int=self.e_grupo[e];
+                            if(v>titulo[g]){titulo[g]=v;}
+                        }
+                        i=f;
+                    }
+                }
                 for(let g:int=0;g<self.n_grupos;g++){
                     if(!self.g_frase[g]){continue;}
                     let alvo:String=new String();alvo.push(" ");alvo.push(self.g_radical.get(g).as_slice());alvo.push(" ");
                     if(str::contains(rt.as_slice(),alvo.as_slice())){titulo[g]=idf_frase[g]*f64(PESO_TITULO)/100.0;}
+                    else if(str::contains(rc.as_slice(),alvo.as_slice())){
+                        let v:f64=idf_frase[g]*f64(PESO_CABECALHO)/100.0;
+                        if(v>titulo[g]){titulo[g]=v;}
+                    }
                 }
             }
             let soma:f64=0.0;
