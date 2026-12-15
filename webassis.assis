@@ -16,7 +16,7 @@ import "motor/indice.assis";
 import "motor/pagina.assis";
 
 safe fn ajuda():void{
-    print("WebAssis 0.3.0 — busca local e privada para páginas HTDL");
+    print("WebAssis 0.4.0 — busca local e privada para páginas HTDL");
     print("");
     print("Uso:");
     print("  webassis indexar <pasta>                 indexa as páginas .htdl da pasta");

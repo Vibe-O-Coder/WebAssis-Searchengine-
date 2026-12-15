@@ -29,6 +29,17 @@ def pagina(titulo, *paragrafos, versao='0.2'):
             f'<div type="body"><div type="main"><div type="heading" level="1">{titulo}</div>{corpo}</div></div></div>\n')
 
 
+def pagina_com_secoes(titulo, *secoes):
+    """secoes: pares (cabeçalho de nível 2 ou None, parágrafo)."""
+    corpo = ''
+    for cab, texto in secoes:
+        if cab:
+            corpo += f'<div type="heading" level="2">{cab}</div>'
+        corpo += f'<div type="paragraph">{texto}</div>'
+    return (f'<div type="document" version="0.2" lang="pt-BR"><div type="head"><div type="title">{titulo}</div></div>'
+            f'<div type="body"><div type="main"><div type="heading" level="1">{titulo}</div>{corpo}</div></div></div>\n')
+
+
 def rodar(*args, codigo=0):
     r = subprocess.run([str(WEBASSIS), *map(str, args)], capture_output=True, text=True, timeout=60)
     if codigo is not None and r.returncode != codigo:
@@ -65,12 +76,13 @@ class Corpus(unittest.TestCase):
         saida = rodar('indexar', self.corpus)
         self.assertIn('Indexadas 9 páginas', saida)
         linhas = self.dados('catalogo.tsv').read_text(encoding='utf-8').splitlines()
-        self.assertEqual(linhas[0], 'webassis-catalogo 2')
+        self.assertEqual(linhas[0], 'webassis-catalogo 3')
         caminhos = [l.split('\t')[1] for l in linhas[1:]]
         self.assertEqual(caminhos, sorted(caminhos, key=lambda c: c.encode()))
         linha = next(l for l in linhas if l.startswith('2\t'))
-        numero, caminho, titulo, palavras = linha.split('\t')
+        numero, caminho, titulo, palavras, cabecalhos = linha.split('\t')
         self.assertEqual((caminho, titulo), ('linguagens/assisscript.htdl', 'AssisScript, a linguagem do ecossistema'))
+        self.assertEqual(cabecalhos, 'assisscript a linguagem do ecossistem')
         self.assertGreater(int(palavras), 20)
         self.assertTrue(self.dados('indice.asix').read_bytes().startswith(b'ASIX'))
         freq = self.dados('frequencias.tsv').read_text(encoding='utf-8').splitlines()
@@ -272,6 +284,8 @@ class Corpus(unittest.TestCase):
         catalogo = self.dados('catalogo.tsv')
         catalogo.write_text('webassis-catalogo 1\n1\tindex.htdl\tBem-vindo\n', encoding='utf-8')
         self.assertIn('versão anterior', rodar('buscar', self.corpus, 'htdl', codigo=1))
+        catalogo.write_text('webassis-catalogo 2\n1\tindex.htdl\tBem-vindo\t5\n', encoding='utf-8')
+        self.assertIn('versão anterior', rodar('buscar', self.corpus, 'htdl', codigo=1))
 
     def test_frase_entre_aspas(self):
         (self.corpus / 'ordem.htdl').write_text(pagina('Lanche', 'O queijo de minas fica perto do pão.'), encoding='utf-8')
@@ -325,6 +339,40 @@ class Corpus(unittest.TestCase):
     def test_so_exclusao_e_invalida(self):
         rodar('indexar', self.corpus)
         self.assertIn('só -palavra não basta', rodar('buscar', self.corpus, '-café', codigo=1))
+
+    def test_cabecalho_pesa_na_ordem(self):
+        (self.corpus / 'a.htdl').write_text(pagina_com_secoes(
+            'Bichos do quintal', (None, 'Tem um jabuti perto da horta. Outro jabuti dorme no muro.')), encoding='utf-8')
+        (self.corpus / 'b.htdl').write_text(pagina_com_secoes(
+            'Bichos da casa', ('Jabutis', 'Um gato come folhas e frutas maduras.')), encoding='utf-8')
+        rodar('indexar', self.corpus)
+        linhas = self.dados('catalogo.tsv').read_text(encoding='utf-8').splitlines()
+        cab = {l.split('\t')[1]: l.split('\t')[4] for l in linhas[1:]}
+        self.assertEqual(cab['b.htdl'], 'bich da cas | jabuti')
+        # Sem o peso do cabeçalho, a página com duas ocorrências ganharia.
+        saida = rodar('buscar', self.corpus, 'jabuti', '--texto')
+        self.assertIn('2 resultado(s)', saida)
+        self.assertIn('1. Bichos da casa', saida)
+
+    def test_titulo_pesa_mais_que_cabecalho(self):
+        (self.corpus / 'a.htdl').write_text(pagina_com_secoes(
+            'Notas', ('Tamarindo', 'Fruta azeda.')), encoding='utf-8')
+        (self.corpus / 'b.htdl').write_text(pagina_com_secoes(
+            'Tamarindo', (None, 'Fruta azeda.')), encoding='utf-8')
+        rodar('indexar', self.corpus)
+        saida = rodar('buscar', self.corpus, 'tamarindo', '--texto')
+        self.assertIn('1. Tamarindo', saida)
+
+    def test_frase_no_cabecalho_pesa(self):
+        (self.corpus / 'a.htdl').write_text(pagina_com_secoes(
+            'Sobremesas', (None, 'Arroz doce com canela e cravo.')), encoding='utf-8')
+        (self.corpus / 'b.htdl').write_text(pagina_com_secoes(
+            'Sobremesas', ('Arroz doce', 'Com canela e cravo.')), encoding='utf-8')
+        (self.corpus / 'c.htdl').write_text(pagina_com_secoes(
+            'Sobremesas', ('Arroz', 'Doce com canela e cravo.')), encoding='utf-8')
+        rodar('indexar', self.corpus)
+        saida = rodar('buscar', self.corpus, '"arroz doce"', '--texto')
+        self.assertIn('1. Sobremesas\n   b.htdl', saida)
 
     def test_ajuda(self):
         self.assertIn('webassis indexar', rodar('--ajuda'))

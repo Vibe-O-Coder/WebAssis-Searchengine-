@@ -5,10 +5,11 @@ os resultados numa página HTDL + **FluxStyle** que abre no
 [AssisBrowser](https://github.com/Vibe-O-Coder/AssisBrowser). É escrita em
 AssisScript. A meta: bonita como o Google, privada como o DuckDuckGo.
 
-> **Estado: 0.3.0.** Busca local: indexa as páginas `.htdl` de uma pasta do
+> **Estado: 0.4.0.** Busca local: indexa as páginas `.htdl` de uma pasta do
 > seu computador e responde consultas no terminal e numa página de resultados.
 > A 0.2 trouxe radicais em português, busca por prefixo e ordem por BM25; a
-> 0.3, busca de frase entre aspas e exclusão com `-palavra`.
+> 0.3, busca de frase entre aspas e exclusão com `-palavra`; a 0.4, peso para
+> os cabeçalhos da página (índices da 0.3 precisam de um novo `indexar`).
 > Ainda sem servidor, sem rastreador da web e sem integração com a barra do
 > navegador. O plano está em [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
 
@@ -69,7 +70,9 @@ Na consulta:
 
 A ordem é BM25 (palavra rara pesa mais, página curta pesa mais
 que longa com o mesmo número de ocorrências) com peso extra para palavra no
-título (frase no título também). O trecho destaca as palavras e frases que casaram, na forma em que estão na
+título (frase no título também) e, menor, para palavra ou frase num cabeçalho
+da página (o maior dos dois vale, porque o cabeçalho principal costuma repetir
+o título). O trecho destaca as palavras e frases que casaram, na forma em que estão na
 página. São 10 resultados por página, até 256 no total.
 
 ## Organização
