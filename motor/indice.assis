@@ -467,11 +467,13 @@ pure fn antes(a:Resultado,b:Resultado):bool{
     return a.pontos>b.pontos || (a.pontos==b.pontos && a.numero<b.numero);
 }
 
-/// Busca no índice de raiz, em até três etapas:
+/// Busca no índice de raiz, em até quatro etapas:
 ///  1. todas as palavras da consulta (pelo radical; "palavra*" vale como prefixo;
 ///     "frase entre aspas" exige as palavras seguidas, nessa ordem);
 ///  2. se nada aparecer, aceita radicais parecidos ("privado" acha "privacidade");
-///  3. se ainda nada, aceita qualquer palavra e marca a busca como parcial.
+///  3. se ainda nada e alguma palavra não está em nenhuma página, corrige a
+///     grafia dela pelo vocabulário ("navgador" vira "navegador");
+///  4. se ainda nada, aceita qualquer palavra e marca a busca como parcial.
 /// Páginas com uma palavra excluída ("-palavra") saem em todas as etapas.
 /// As páginas achadas são ordenadas por BM25, com peso extra para o título
 /// e, menor, para os cabeçalhos.
@@ -490,7 +492,14 @@ public final class Busca{
     private own g_prefixo:*bool;
     private own g_frase:*bool;
     private own g_exato:*bool;
+    // Onde a palavra do grupo está na consulta (bytes), para reescrever a consulta corrigida.
+    private own g_ini:*int;
+    private own g_fim:*int;
+    // Forma corrigida de cada grupo (vazia se a palavra não foi corrigida).
+    private own g_correcao:Array<String>;
     private let n_grupos:int;
+    private let corrigida:bool;
+    private own consulta_corrigida:String;
     // Frases: páginas que têm cada uma (g_df) e quantas vezes (g_tf[g*(N+1)+página]).
     private own g_df:*int;
     private own g_tf:*int;
@@ -510,6 +519,9 @@ public final class Busca{
         self.g_prefixo=alloc<bool>(termos::MAX_TERMOS);
         self.g_frase=alloc<bool>(termos::MAX_TERMOS);
         self.g_exato=alloc<bool>(termos::MAX_TERMOS);
+        self.g_ini=alloc<int>(termos::MAX_TERMOS);self.g_fim=alloc<int>(termos::MAX_TERMOS);
+        self.g_correcao=new Array<String>();
+        self.consulta_corrigida=new String();
         self.g_df=alloc<int>(termos::MAX_TERMOS);
         self.g_tf=alloc<int>(1);
         self.x_radical=new Array<String>();
@@ -567,13 +579,27 @@ public final class Busca{
                 if(n>0){self.parecida=true;}
             }
         }
-        // Etapa 3: qualquer palavra.
+        // Etapa 3: grafia. Palavra que não está em nenhuma página vira a mais
+        // comum do vocabulário a 1 letra de distância (2, em palavras de 8+).
+        let corrigidos:int=0;
+        if(n==0){
+            corrigidos=self.corrigir(lex);
+            if(corrigidos>0 && self.todos_os_grupos()){
+                n=self.cruzar(idx,docs,false);
+                if(n>0){n=self.excluir(freq,docs);}
+            }
+        }
+        // Etapa 4: qualquer palavra.
         if(n==0 && self.n_grupos>1 && self.algum_grupo()){
             n=self.cruzar(idx,docs,true);
             if(n>0){n=self.excluir(freq,docs);}
             if(n>0){self.qualquer=true;}
         }
         if(n<0){self.codigo=INDICE_INVALIDO;return;}
+        if(n>0 && corrigidos>0){
+            self.corrigida=true;
+            self.reescrever(consulta);
+        }
         for(let e:int=0;e<self.n_entradas;e++){
             let r:String=self.e_radical.get(e).copy();
             self.alvos_busca.incluir(r.as_slice());
@@ -635,7 +661,7 @@ public final class Busca{
             }
             let f:String=new String();radicais::forma(palavra,f);
             let prefixo:bool=fim<len(consulta) && consulta[fim]=='*' && f.size()>=2;
-            self.novo_grupo(r.as_slice(),f.as_slice(),prefixo,false,false);
+            self.novo_grupo(r.as_slice(),f.as_slice(),prefixo,false,false,t.inicio,fim);
         }
     }
 
@@ -660,11 +686,11 @@ public final class Busca{
             n++;
         }
         if(n==0){return;}
-        if(n==1){self.novo_grupo(primeira.as_slice(),primeira_forma.as_slice(),false,false,true);return;}
-        self.novo_grupo(rs.as_slice(),utf8(""),false,true,true);
+        if(n==1){self.novo_grupo(primeira.as_slice(),primeira_forma.as_slice(),false,false,true,-1,-1);return;}
+        self.novo_grupo(rs.as_slice(),utf8(""),false,true,true,-1,-1);
     }
 
-    fn novo_grupo(borrow mut self,borrow r:slice<byte>,borrow f:slice<byte>,prefixo:bool,frase:bool,exato:bool):void{
+    fn novo_grupo(borrow mut self,borrow r:slice<byte>,borrow f:slice<byte>,prefixo:bool,frase:bool,exato:bool,ini:int,fim:int):void{
         if(self.n_grupos>=termos::MAX_TERMOS){return;}
         for(let g:int=0;g<self.n_grupos;g++){
             if(self.g_prefixo[g]!=prefixo || self.g_frase[g]!=frase){continue;}
@@ -682,6 +708,8 @@ public final class Busca{
         self.g_prefixo[self.n_grupos]=prefixo;
         self.g_frase[self.n_grupos]=frase;
         self.g_exato[self.n_grupos]=exato;
+        self.g_ini[self.n_grupos]=ini;self.g_fim[self.n_grupos]=fim;
+        self.g_correcao.push(new String());
         self.n_grupos++;
     }
 
@@ -730,6 +758,68 @@ public final class Busca{
         self.e_paginas[self.n_entradas]=paginas;
         self.n_entradas++;
         return true;
+    }
+
+    /// Corrige a grafia dos grupos comuns que não estão em nenhuma página:
+    /// troca a palavra pela forma do vocabulário mais comum (em mais páginas)
+    /// a até 1 edição (2 em palavras de 8+ bytes; nenhuma abaixo de 4).
+    /// Uma edição é inserir, apagar, trocar ou inverter duas letras vizinhas.
+    /// Devolve quantos grupos foram corrigidos.
+    fn corrigir(borrow mut self,borrow lex:Lexico):int{
+        own linhas:*int=alloc<int>(3*(radicais::MAX_PALAVRA+1));
+        let corrigidos:int=0;
+        for(let g:int=0;g<self.n_grupos;g++){
+            if(self.g_frase[g] || self.g_prefixo[g] || self.g_ini[g]<0 || self.grupo_presente(g)){continue;}
+            let alvo:String=self.g_forma.get(g).copy();
+            val tam:int=alvo.size();
+            if(tam<4){continue;}
+            let limite:int=1;
+            if(tam>=8){limite=2;}
+            let melhor:int= -1;
+            let melhor_dist:int=limite+1;
+            let melhor_forma:String=new String();
+            for(let i:int=0;i<lex.tamanho();i++){
+                borrow formas:slice<byte>=lex.formas(i);
+                let a:int=0;
+                while(a<len(formas)){
+                    let b:int=a;
+                    while(b<len(formas) && formas[b]!=' '){b++;}
+                    borrow forma:slice<byte>=slice_of(formas,a,b-a);
+                    a=b+1;
+                    val d:int=distancia(forma,alvo.as_slice(),limite,linhas);
+                    if(d>limite){continue;}
+                    let ganha:bool=melhor<0;
+                    if(!ganha){
+                        val p:int=lex.paginas_de(i);val q:int=lex.paginas_de(melhor);
+                        ganha=p>q || (p==q && d<melhor_dist);
+                    }
+                    if(ganha){melhor=i;melhor_dist=d;melhor_forma.clear();melhor_forma.push(forma);}
+                }
+            }
+            if(melhor<0){continue;}
+            let r:String=radicais::radical_de(melhor_forma.as_slice());
+            if(r.size()==0){continue;}
+            own antigo_r:String=self.g_radical.replace(g,r.copy());
+            own antiga_f:String=self.g_forma.replace(g,melhor_forma.copy());
+            own antiga_c:String=self.g_correcao.replace(g,melhor_forma.copy());
+            self.entrada(r.as_slice(),g,PESO_EXATO,lex.paginas_de(melhor));
+            corrigidos++;
+        }
+        return corrigidos;
+    }
+
+    /// A consulta com as palavras corrigidas no lugar das digitadas.
+    fn reescrever(borrow mut self,borrow consulta:slice<byte>):void{
+        self.consulta_corrigida.clear();
+        let p:int=0;
+        for(let g:int=0;g<self.n_grupos;g++){
+            if(self.g_correcao.get(g).size()==0 || self.g_ini[g]<p){continue;}
+            self.consulta_corrigida.push(slice_of(consulta,p,self.g_ini[g]-p));
+            let c:String=self.g_correcao.get(g).copy();
+            self.consulta_corrigida.push(c.as_slice());
+            p=self.g_fim[g];
+        }
+        self.consulta_corrigida.push(slice_of(consulta,p,len(consulta)-p));
     }
 
     fn grupo_presente(borrow self,g:int):bool{
@@ -964,6 +1054,9 @@ public final class Busca{
     fn parcial(borrow self):bool{return self.qualquer;}
     /// true se as palavras exatas não apareceram e a busca usou radicais parecidos.
     fn aproximada(borrow self):bool{return self.parecida;}
+    /// true se alguma palavra foi corrigida; corrigida_texto() é a consulta usada.
+    fn com_correcao(borrow self):bool{return self.corrigida;}
+    fn corrigida_texto(borrow self):borrow(self) slice<byte>{return self.consulta_corrigida.as_slice();}
     /// Radicais procurados, para achar e destacar o trecho.
     fn alvos(borrow self):borrow(self) radicais::Alvos{return self.alvos_busca;}
     fn resultado(borrow self,i:int):Resultado{assert(i>=0 && i<self.total);return self.achados[i];}
@@ -1013,4 +1106,32 @@ safe fn linha_tem(borrow linha:slice<byte>,borrow radical:slice<byte>):bool{
         i=f;
     }
     return false;
+}
+
+/// Distância de edição entre a e b (inserir, apagar, trocar, inverter
+/// vizinhas), ou limite+1 se passar do limite. linhas tem 3 × (MAX_PALAVRA+1).
+safe fn distancia(borrow a:slice<byte>,borrow b:slice<byte>,limite:int,borrow mut linhas:*int):int{
+    val n:int=len(a);val m:int=len(b);
+    if(n>radicais::MAX_PALAVRA || m>radicais::MAX_PALAVRA){return limite+1;}
+    if(n-m>limite || m-n>limite){return limite+1;}
+    val w:int=radicais::MAX_PALAVRA+1;
+    // Três linhas rodando: a linha i fica em linhas[(i%3)*w ...].
+    for(let j:int=0;j<=m;j++){linhas[j]=j;}
+    for(let i:int=1;i<=n;i++){
+        val atual:int=(i%3)*w;val ant:int=((i+2)%3)*w;val ant2:int=((i+1)%3)*w;
+        linhas[atual]=i;
+        let menor:int=i;
+        for(let j:int=1;j<=m;j++){
+            let custo:int=1;
+            if(a[i-1]==b[j-1]){custo=0;}
+            let v:int=linhas[ant+j]+1;
+            if(linhas[atual+j-1]+1<v){v=linhas[atual+j-1]+1;}
+            if(linhas[ant+j-1]+custo<v){v=linhas[ant+j-1]+custo;}
+            if(i>1 && j>1 && a[i-1]==b[j-2] && a[i-2]==b[j-1] && linhas[ant2+j-2]+1<v){v=linhas[ant2+j-2]+1;}
+            linhas[atual+j]=v;
+            if(v<menor){menor=v;}
+        }
+        if(menor>limite){return limite+1;}
+    }
+    return linhas[(n%3)*w+m];
 }

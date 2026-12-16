@@ -3,14 +3,14 @@
 Fase 6 do roadmap do ecossistema:
 busca bonita como o Google e privada como o DuckDuckGo.
 
-## O que existe (0.4)
+## O que existe (0.5)
 
 ```
 pasta/*.htdl ──corpus──▶ título + cabeçalhos + texto ──radicais──▶ fluxo de radicais ──searchindex──▶ indice.asix
                                                     ├─▶ frequencias.tsv (radical × página)
                                                     ├─▶ vocabulario.tsv (páginas por radical, formas)
                                                     └─▶ catalogo.tsv (caminho, título, palavras, cabeçalhos)
-consulta ──radicais──▶ grupos ──▶ Index.query (todas → parecidas → qualquer)
+consulta ──radicais──▶ grupos ──▶ Index.query (todas → parecidas → grafia → qualquer)
           ──BM25 + título──▶ ordem ──pagina──▶ .webassis/busca.htdl + busca.fs ──▶ AssisBrowser
 ```
 
@@ -41,7 +41,13 @@ consulta ──radicais──▶ grupos ──▶ Index.query (todas → parecid
   radicais e os grupos são cruzados). Etapa 2, só se a 1 não achar nada: cada
   radical de 4+ bytes ganha os radicais do vocabulário que começam com ele, com
   peso 0,7 (`privado`→`priv` acha `privac`). Etapa 3, só se a 2 não achar
-  nada e houver 2+ palavras: qualquer grupo. O índice aceita 16 termos por
+  nada: cada grupo comum (sem aspas nem `*`, 4+ bytes) que não está em nenhuma
+  página troca a forma digitada pela forma do vocabulário a distância de
+  Damerau–Levenshtein ≤ 1 (≤ 2 com 8+ bytes) que está em mais páginas (empate:
+  a mais perto), e a busca de todas as palavras roda de novo. Se achar, a
+  consulta reescrita (só as palavras trocadas mudam) aparece no terminal e na
+  página. Etapa 4, só se a 3 não achar nada e houver 2+ palavras: qualquer
+  grupo. O índice aceita 16 termos por
   consulta, então grupos grandes viram várias consultas.
 - **Frase** (`"..."`, aspas retas ou curvas): os radicais das palavras, em
   ordem, vão ao modo 3 do `Index.query` (tokens vizinhos no fluxo de
@@ -69,7 +75,10 @@ consulta ──radicais──▶ grupos ──▶ Index.query (todas → parecid
 - O AssisBrowser ainda desenha trechos em linha (`strong`, `link` dentro de
   parágrafo) como texto comum e não mostra o valor da caixa de busca. Quando o
   texto em linha chegar ao pintor, o destaque aparece sem mudar a WebAssis.
-- Correção de grafia e sinônimos não existem. O redutor junta algumas
+- Sinônimos não existem. A correção de grafia compara formas sem acento, byte
+  a byte, e só olha o vocabulário do corpus: palavra certa que o corpus não
+  tem pode virar outra parecida (`casa` vira `cada` se só `cada` existir), e
+  o aviso mostra a troca. O redutor junta algumas
   palavras diferentes (`paginação` e `página` viram `pagin`) e separa algumas
   parecidas (`pães` vira `pae`, `pão` vira `pao`).
 - Palavras parecidas só entram quando a busca exata não acha nada: `privado`
@@ -94,8 +103,8 @@ consulta ──radicais──▶ grupos ──▶ Index.query (todas → parecid
    WebAssis (Google e DuckDuckGo como opções explícitas, sem fallback
    silencioso, doc 08 dos rascunhos HTDL), formulário de busca funcionando.
 3. **Relevância**: radicais, prefixo e BM25 vieram na 0.2; frase e exclusão,
-   na 0.3; peso dos cabeçalhos, na 0.4. Falta peso para texto de links e
-   correção de grafia.
+   na 0.3; peso dos cabeçalhos, na 0.4; correção de grafia, na 0.5. Falta
+   peso para texto de links.
 4. **Rastreador** (`std/crawlfrontier`, `std/robots`): seguir links entre
    páginas HTDL respeitando robots, com limites por domínio. Depende da camada
    de rede do navegador (fase 4 do roadmap).

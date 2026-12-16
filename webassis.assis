@@ -16,7 +16,7 @@ import "motor/indice.assis";
 import "motor/pagina.assis";
 
 safe fn ajuda():void{
-    print("WebAssis 0.4.0 — busca local e privada para páginas HTDL");
+    print("WebAssis 0.5.0 — busca local e privada para páginas HTDL");
     print("");
     print("Uso:");
     print("  webassis indexar <pasta>                 indexa as páginas .htdl da pasta");
@@ -95,6 +95,7 @@ safe fn buscar(borrow raiz:slice<byte>,borrow consulta:slice<byte>,pagina_pedida
     own saida:pagina::Resultados=new pagina::Resultados(busca,consulta,atual);
     if(total==0){print("Nenhum resultado.");}
     else{
+        if(busca.com_correcao()){print("Mostrando resultados para:",busca.corrigida_texto());}
         if(busca.parcial()){print("Nenhuma página tem todas as palavras; mostrando as que têm pelo menos uma.");}
         else if(busca.aproximada()){print("Nenhuma página tem essas palavras exatas; mostrando palavras parecidas.");}
         print(total,"resultado(s), página",atual,"de",paginas);
