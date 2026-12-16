@@ -76,11 +76,11 @@ class Corpus(unittest.TestCase):
         saida = rodar('indexar', self.corpus)
         self.assertIn('Indexadas 9 páginas', saida)
         linhas = self.dados('catalogo.tsv').read_text(encoding='utf-8').splitlines()
-        self.assertEqual(linhas[0], 'webassis-catalogo 3')
+        self.assertEqual(linhas[0], 'webassis-catalogo 4')
         caminhos = [l.split('\t')[1] for l in linhas[1:]]
         self.assertEqual(caminhos, sorted(caminhos, key=lambda c: c.encode()))
         linha = next(l for l in linhas if l.startswith('2\t'))
-        numero, caminho, titulo, palavras, cabecalhos = linha.split('\t')
+        numero, caminho, titulo, palavras, cabecalhos, links = linha.split('\t')
         self.assertEqual((caminho, titulo), ('linguagens/assisscript.htdl', 'AssisScript, a linguagem do ecossistema'))
         self.assertEqual(cabecalhos, 'assisscript a linguagem do ecossistem')
         self.assertGreater(int(palavras), 20)
@@ -286,6 +286,8 @@ class Corpus(unittest.TestCase):
         self.assertIn('versão anterior', rodar('buscar', self.corpus, 'htdl', codigo=1))
         catalogo.write_text('webassis-catalogo 2\n1\tindex.htdl\tBem-vindo\t5\n', encoding='utf-8')
         self.assertIn('versão anterior', rodar('buscar', self.corpus, 'htdl', codigo=1))
+        catalogo.write_text('webassis-catalogo 3\n1\tindex.htdl\tBem-vindo\t5\tbem vind\n', encoding='utf-8')
+        self.assertIn('versão anterior', rodar('buscar', self.corpus, 'htdl', codigo=1))
 
     def test_frase_entre_aspas(self):
         (self.corpus / 'ordem.htdl').write_text(pagina('Lanche', 'O queijo de minas fica perto do pão.'), encoding='utf-8')
@@ -370,6 +372,38 @@ class Corpus(unittest.TestCase):
         saida = rodar('buscar', self.corpus, 'drilha', '--texto')
         self.assertIn('Mostrando resultados para: trilha', saida)
         self.assertIn('2 resultado(s)', saida)
+
+    def test_texto_dos_links_que_chegam(self):
+        self.corpus = self.pasta / 'links'
+        self.corpus.mkdir()
+        (self.corpus / 'bolos.htdl').write_text(pagina('Bolos', 'Farinha, ovos e açúcar.'), encoding='utf-8')
+        (self.corpus / 'sub').mkdir(exist_ok=True)
+        (self.corpus / 'sub' / 'menu.htdl').write_text(pagina(
+            'Menu',
+            'Veja <div type="link" href="../bolos.htdl#topo">receitas de bolo</div>.',
+            'De novo: <div type="link" href="./../bolos.htdl">receitas de bolo</div>.',
+            'E <div type="link" href="https://exemplo.com/bolos.htdl">bolo de fora</div>,',
+            '<div type="link" href="../../fora.htdl">fora da raiz</div>,',
+            '<div type="link" href="menu.htdl">este menu</div> e',
+            '<div type="link" href="#topo">o topo</div>.'), encoding='utf-8')
+        saida = rodar('indexar', self.corpus)
+        self.assertIn('Indexadas 2 páginas', saida)
+        linhas = self.dados('catalogo.tsv').read_text(encoding='utf-8').splitlines()
+        links = {l.split('\t')[1]: l.split('\t')[5] for l in linhas[1:]}
+        # Link repetido entra uma vez; externo, fora da raiz, para si mesma e #fragmento não entram.
+        self.assertEqual(links, {'bolos.htdl': 'receit de bol', 'sub/menu.htdl': ''})
+
+    def test_texto_do_link_pesa_na_ordem(self):
+        (self.corpus / 'a.htdl').write_text(pagina('Bichos', 'Um tatu dorme no muro.'), encoding='utf-8')
+        (self.corpus / 'b.htdl').write_text(pagina('Bichos', 'Um tatu come no muro.'), encoding='utf-8')
+        (self.corpus / 'c.htdl').write_text(pagina(
+            'Lista', 'Leia sobre o <div type="link" href="b.htdl">tatu</div> e sobre muitos outros animais do '
+            'quintal, da horta, do pomar, do rio e da mata, cada um com sua página.'), encoding='utf-8')
+        rodar('indexar', self.corpus)
+        saida = rodar('buscar', self.corpus, 'tatu', '--texto')
+        self.assertIn('3 resultado(s)', saida)
+        self.assertLess(saida.index('b.htdl'), saida.index('a.htdl'))
+        self.assertLess(saida.index('a.htdl'), saida.index('c.htdl'))
 
     def test_cabecalho_pesa_na_ordem(self):
         (self.corpus / 'a.htdl').write_text(pagina_com_secoes(

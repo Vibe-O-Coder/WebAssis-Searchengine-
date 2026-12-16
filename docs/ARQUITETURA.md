@@ -3,13 +3,13 @@
 Fase 6 do roadmap do ecossistema:
 busca bonita como o Google e privada como o DuckDuckGo.
 
-## O que existe (0.5)
+## O que existe (0.6)
 
 ```
-pasta/*.htdl ──corpus──▶ título + cabeçalhos + texto ──radicais──▶ fluxo de radicais ──searchindex──▶ indice.asix
+pasta/*.htdl ──corpus──▶ título + cabeçalhos + links + texto ──radicais──▶ fluxo de radicais ──searchindex──▶ indice.asix
                                                     ├─▶ frequencias.tsv (radical × página)
                                                     ├─▶ vocabulario.tsv (páginas por radical, formas)
-                                                    └─▶ catalogo.tsv (caminho, título, palavras, cabeçalhos)
+                                                    └─▶ catalogo.tsv (caminho, título, palavras, cabeçalhos, links que chegam)
 consulta ──radicais──▶ grupos ──▶ Index.query (todas → parecidas → grafia → qualquer)
           ──BM25 + título──▶ ordem ──pagina──▶ .webassis/busca.htdl + busca.fs ──▶ AssisBrowser
 ```
@@ -18,7 +18,9 @@ consulta ──radicais──▶ grupos ──▶ Index.query (todas → parecid
   da biblioteca padrão. Aceita HTDL 0.1 e 0.2. Texto visível do corpo (até
   16 KiB por página); título de `head/title` e os cabeçalhos do corpo
   (`type="heading"`, até 32 e 1 KiB por página, com o texto dos elementos
-  dentro deles), com espaços colapsados.
+  dentro deles), com espaços colapsados; e os links (`type="link"`, até 64 e
+  4 KiB por página) com `href` relativo terminado em `.htdl` (o `#fragmento`
+  sai), com o texto de dentro.
 - **Radicais** (`motor/radicais.assis`): cada palavra vira minúscula, perde o
   acento das letras Latin-1 e passa por um redutor leve de português: plural
   (`-ões`, `-ais`, `-res`, `-s`...), advérbio em `-mente`, sufixos comuns
@@ -29,8 +31,13 @@ consulta ──radicais──▶ grupos ──▶ Index.query (todas → parecid
   separados por espaço e é isso que vai para o índice invertido (snapshot ASIX 1
   com checksum). Todos os arquivos são gravados em arquivo pendente e trocados
   de forma atômica (`fs::rename`); o catálogo vai por último.
-- **Catálogo**: `webassis-catalogo 3`, uma linha `número TAB caminho TAB título TAB palavras TAB cabeçalhos`,
-  em que cabeçalhos são os radicais de cada cabeçalho, com ` | ` entre um e outro.
+- **Catálogo**: `webassis-catalogo 4`, uma linha `número TAB caminho TAB título TAB palavras TAB cabeçalhos TAB links`,
+  em que cabeçalhos são os radicais de cada cabeçalho, com ` | ` entre um e outro,
+  e links são os radicais do texto de cada link de outra página que aponta para
+  esta (até 1 KiB; texto repetido entra uma vez). O `href` é resolvido a partir
+  da pasta da página que tem o link (`.` e `..` resolvidos; sair da raiz, `//`,
+  esquema, `#` sozinho e link para a própria página ficam de fora). Catálogos
+  1 a 3 pedem novo `indexar`.
   Números consecutivos a partir de 1, na ordem dos caminhos em bytes.
   Catálogos `1` e `2` (WebAssis 0.1 a 0.3) são recusados com pedido de reindexar.
 - **Frequências**: `webassis-frequencias 1`, uma linha `número radical vezes radical vezes ...`.
@@ -62,8 +69,9 @@ consulta ──radicais──▶ grupos ──▶ Index.query (todas → parecid
 - **Ranking**: BM25 (k1 = 1,2; b = 0,75) com idf `ln(1 + (N − df + 0,5)/(df + 0,5))`
   e tamanho da página em palavras; por grupo vale o melhor radical. Palavra da
   consulta no título soma 1,5 × idf (a frase, se aparecer inteira e seguida no título); num
-  cabeçalho, 0,75 × idf. Por grupo vale o maior dos dois, porque o cabeçalho
-  principal costuma repetir o título. Empate: número menor primeiro.
+  cabeçalho, 0,75 × idf; no texto de um link que chega, 0,5 × idf. Por grupo
+  vale o maior, porque o cabeçalho principal costuma repetir o título. O texto
+  dos links só reordena: não faz achar uma página que não tem a palavra. Empate: número menor primeiro.
 - **Trecho**: ~240 bytes em volta da primeira frase ou palavra cujo radical casou,
   pulando o primeiro cabeçalho quando ele repete o título; as palavras que
   casaram, na forma da página, vão em `<div type="strong">`.
@@ -89,8 +97,9 @@ consulta ──radicais──▶ grupos ──▶ Index.query (todas → parecid
   comum pode deixar páginas de fora.
 - A busca de frase usa até 256 páginas por frase (o limite do
   `std/searchindex`). `-palavra*` exclui só o radical, sem prefixo.
-- Texto de links ainda não tem peso próprio, e todos os níveis de cabeçalho
-  pesam igual.
+- Todos os níveis de cabeçalho pesam igual, e vários links com o mesmo
+  texto valem o mesmo que um. O texto do link não torna a página achável pela
+  palavra se ela não estiver no texto da página.
 - O índice é refeito inteiro a cada `indexar`; `apply` incremental do exemplo
   71 do AssisScript ainda não é usado.
 
@@ -103,8 +112,8 @@ consulta ──radicais──▶ grupos ──▶ Index.query (todas → parecid
    WebAssis (Google e DuckDuckGo como opções explícitas, sem fallback
    silencioso, doc 08 dos rascunhos HTDL), formulário de busca funcionando.
 3. **Relevância**: radicais, prefixo e BM25 vieram na 0.2; frase e exclusão,
-   na 0.3; peso dos cabeçalhos, na 0.4; correção de grafia, na 0.5. Falta
-   peso para texto de links.
+   na 0.3; peso dos cabeçalhos, na 0.4; correção de grafia, na 0.5; texto
+   dos links que chegam, na 0.6.
 4. **Rastreador** (`std/crawlfrontier`, `std/robots`): seguir links entre
    páginas HTDL respeitando robots, com limites por domínio. Depende da camada
    de rede do navegador (fase 4 do roadmap).

@@ -112,6 +112,22 @@ safe fn juntar(borrow arvore:doctree::Tree,no:doctree::NodeId,borrow mut out:bin
     return true;
 }
 
+/// Links guardados por página e bytes de href + texto deles, no total.
+public const MAX_LINKS:int=64;
+public const MAX_LINKS_BYTES:int=4096;
+
+/// true se href aponta para outra página .htdl do corpus: referência relativa
+/// (sem esquema), terminada em .htdl antes de um #fragmento opcional.
+/// Devolve em fim onde o caminho acaba (sem o fragmento).
+safe fn href_local(borrow href:slice<byte>):int{
+    let fim:int=0;
+    while(fim<len(href) && href[fim]!='#'){fim++;}
+    if(fim==0){return -1;}
+    for(let i:int=0;i<fim;i++){if(href[i]==':'){return -1;}}
+    if(!termina_em_htdl(slice_of(href,0,fim))){return -1;}
+    return fim;
+}
+
 /// Título (com espaços colapsados) e texto visível do corpo de uma página.
 public final class Pagina{
     private let codigo:int;
@@ -119,11 +135,13 @@ public final class Pagina{
     private own titulo_texto:String;
     private own corpo:String;
     private own cabecalhos_texto:String;
+    private own links_texto:String;
 
     fn init(borrow mut self,borrow caminho:slice<byte>):void{
         self.titulo_texto=new String();
         self.corpo=new String();
         self.cabecalhos_texto=new String();
+        self.links_texto=new String();
         self.codigo=ARQUIVO_AUSENTE;
         own fonte:binary::Buffer=new binary::Buffer();
         if(!fs::read_binary(caminho,fonte)){return;}
@@ -159,6 +177,29 @@ public final class Pagina{
             }
             cab=htdl::query(arvore,8,utf8(""),cab);
         }
+        // Links para outras páginas do corpus: "caminho TAB texto", um por linha.
+        let lk:doctree::NodeId=htdl::query(arvore,17,utf8(""),new doctree::NodeId());
+        let n_links:int=0;
+        own href:*byte=alloc<byte>(512);
+        while(!doctree::absent(lk) && n_links<MAX_LINKS){
+            val atributo:doctree::NodeId=htdl::attribute(arvore,lk,15);
+            if(!doctree::absent(atributo) && htdl::value_size(arvore,atributo)<=len(href)){
+                val tam:int=htdl::value_size(arvore,atributo);
+                for(let i:int=0;i<tam;i++){href[i]=htdl::value_byte(arvore,atributo,i);}
+                borrow h:slice<byte>=slice_of(href,0,tam);
+                val fim:int=href_local(h);
+                own texto:binary::Buffer=new binary::Buffer();
+                val inteiro:bool=juntar(arvore,lk,texto,MAX_LINKS_BYTES);
+                if(fim>0 && inteiro && texto.size()>0){
+                    if(self.links_texto.size()+fim+texto.size()+2>MAX_LINKS_BYTES){break;}
+                    if(n_links>0){self.links_texto.push("\n");}
+                    self.links_texto.push(slice_of(h,0,fim));self.links_texto.push("\t");
+                    self.links_texto.append(texto.as_slice());
+                    n_links++;
+                }
+            }
+            lk=htdl::query(arvore,17,utf8(""),lk);
+        }
         self.codigo=OK;
     }
     fn status(borrow self):int{return self.codigo;}
@@ -167,4 +208,7 @@ public final class Pagina{
     fn texto(borrow self):borrow(self) slice<byte>{return self.corpo.as_slice();}
     /// Texto dos cabeçalhos do corpo (type="heading"), um por linha.
     fn cabecalhos(borrow self):borrow(self) slice<byte>{return self.cabecalhos_texto.as_slice();}
+    /// Links para outras páginas .htdl: "caminho TAB texto", um por linha. O
+    /// caminho é o href sem #fragmento, ainda relativo à pasta da página.
+    fn links(borrow self):borrow(self) slice<byte>{return self.links_texto.as_slice();}
 }
