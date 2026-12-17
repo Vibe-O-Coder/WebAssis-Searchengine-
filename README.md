@@ -5,15 +5,15 @@ os resultados numa página HTDL + **FluxStyle** que abre no
 [AssisBrowser](https://github.com/Vibe-O-Coder/AssisBrowser). É escrita em
 AssisScript. A meta: bonita como o Google, privada como o DuckDuckGo.
 
-> **Estado: 0.6.0.** Busca local: indexa as páginas `.htdl` de uma pasta do
+> **Estado: 0.7.0.** Busca local: indexa as páginas `.htdl` de uma pasta do
 > seu computador e responde consultas no terminal e numa página de resultados.
 > A 0.2 trouxe radicais em português, busca por prefixo e ordem por BM25; a
 > 0.3, busca de frase entre aspas e exclusão com `-palavra`; a 0.4, peso para
 > os cabeçalhos da página (índices da 0.3 precisam de um novo `indexar`); a
 > 0.5, correção de grafia ("Mostrando resultados para"); a 0.6, peso para o
-> texto dos links entre as páginas (índices da 0.5 precisam de um novo `indexar`).
-> Ainda sem servidor, sem rastreador da web e sem integração com a barra do
-> navegador. O plano está em [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
+> texto dos links entre as páginas (índices da 0.5 precisam de um novo `indexar`);
+> a 0.7, o serviço local (`webassis servir`) que o AssisBrowser usa como busca
+> padrão da barra de endereço. Ainda sem rastreador da web. O plano está em [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
 
 ![Página inicial da WebAssis no AssisBrowser](docs/imagens/inicio.png)
 
@@ -21,10 +21,14 @@ AssisScript. A meta: bonita como o Google, privada como o DuckDuckGo.
 
 ## Privacidade
 
-- Nada sai do computador: a WebAssis não abre conexões de rede.
+- Nada sai do computador: a WebAssis não abre conexões de rede. O serviço
+  local (`servir`) só escuta em `127.0.0.1`, pede uma chave aleatória que só
+  quem lê `<pasta>/.webassis/servico` conhece e recusa pedidos vindos de
+  páginas web (cabeçalho `Origin`) e com `Host` diferente de `127.0.0.1:<porta>`.
 - Nenhuma consulta é guardada. Não há histórico, cookies nem registro de buscas.
   A única cópia da consulta fica na página de resultados que você pediu
-  (`busca.htdl`); com `--texto` nem ela é gravada.
+  (`busca.htdl`); com `--texto` nem ela é gravada. O serviço local não grava
+  nem mostra consultas: a página vai direto para o navegador.
 - As páginas geradas não têm scripts, contadores nem recursos externos.
 - Os links dos resultados apontam direto para as páginas, sem redirecionamento.
 
@@ -45,7 +49,31 @@ python3 tools/construir.py --windows                     # gera webassis.exe
 ./webassis buscar exemplos/corpus htdl --pagina 2
 ./webassis inicio exemplos/corpus                        # .webassis/inicio.htdl
 assisbrowser exemplos/corpus/.webassis/busca.htdl --janela
+./webassis servir exemplos/corpus                        # busca da barra do AssisBrowser
+assisbrowser "pão de queijo" --webassis exemplos/corpus --janela
 ```
+
+## Serviço local e AssisBrowser
+
+`webassis servir <pasta>` atende em `127.0.0.1` (porta livre, ou `--porta`)
+até ser encerrado (`--por <ms>` para sozinho, útil em testes). Ele grava
+`<pasta>/.webassis/servico` com `webassis-servico 1`, a porta e uma chave de
+64 dígitos hex do gerador seguro do sistema, e apaga o arquivo ao parar. O
+AssisBrowser aberto com `--webassis <pasta>` lê esse arquivo: texto digitado
+na barra que não parece endereço vira busca na WebAssis, e os links dos
+resultados abrem as páginas do corpus. Rotas, só `GET` e sem corpo, com
+`X-WebAssis-Key`:
+
+| Rota | Resposta |
+| --- | --- |
+| `/v1/busca?q=<consulta>&p=<página>` | página de resultados (`text/htdl`), a mesma do `buscar` |
+| `/v1/inicio` | página inicial (`text/htdl`) |
+| `/v1/folha.fs` | folha FluxStyle das duas (`text/fluxstyle`) |
+
+Erros: 403 sem a chave certa ou com `Origin`, 400 para `Host` errado ou
+consulta inválida, 404 para outra rota, 405 para outro método, 431 para
+cabeçalho acima de 4 KiB, 503 se o índice sumiu. O índice é aberto de novo a
+cada pedido, então um `indexar` com o serviço rodando já vale na próxima busca.
 
 `indexar` percorre a pasta e as subpastas (até 16 níveis, até 4.096 páginas),
 pulando nomes que começam com `.`. Página HTDL inválida é ignorada com aviso.

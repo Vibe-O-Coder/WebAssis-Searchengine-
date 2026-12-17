@@ -6,12 +6,15 @@ resultados e privacidade (nada além do índice e das páginas pedidas é gravad
 
     python3 tests/test-webassis.py
 """
+import http.client
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import urllib.parse
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parent.parent
@@ -443,6 +446,127 @@ class Corpus(unittest.TestCase):
         self.assertIn('webassis indexar', rodar('--ajuda'))
         self.assertIn('-palavra', rodar('--ajuda'))
         self.assertIn('webassis buscar', rodar(codigo=0))
+        self.assertIn('webassis servir', rodar('--ajuda'))
+
+
+class Servico(unittest.TestCase):
+    """`webassis servir`: HTTP só em 127.0.0.1, com chave, sem guardar consultas."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.corpus = TEMP / 'servico'
+        shutil.copytree(RAIZ / 'exemplos' / 'corpus', cls.corpus)
+        rodar('indexar', cls.corpus)
+        cls.processo = subprocess.Popen([str(WEBASSIS), 'servir', str(cls.corpus), '--por', '60000'],
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        arquivo = cls.corpus / '.webassis' / 'servico'
+        for _ in range(100):
+            if arquivo.exists():
+                break
+            time.sleep(0.05)
+        linhas = arquivo.read_text().split('\n')
+        cls.cabecalho, cls.porta, cls.chave = linhas[0], int(linhas[1]), linhas[2]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.processo.terminate()
+        cls.saida, _ = cls.processo.communicate(timeout=10)
+
+    def pedir(self, caminho, cabecalhos=None, metodo='GET', corpo=None):
+        c = http.client.HTTPConnection('127.0.0.1', self.porta, timeout=5)
+        h = {'X-WebAssis-Key': self.chave} if cabecalhos is None else cabecalhos
+        c.request(metodo, caminho, body=corpo, headers=h)
+        r = c.getresponse()
+        return r.status, dict(r.getheaders()), r.read()
+
+    def test_arquivo_do_servico(self):
+        self.assertEqual(self.cabecalho, 'webassis-servico 1')
+        self.assertRegex(self.chave, r'^[0-9a-f]{64}$')
+
+    def test_busca_devolve_pagina_htdl_valida(self):
+        status, cab, corpo = self.pedir('/v1/busca?q=' + urllib.parse.quote('pão de queijo'))
+        self.assertEqual(status, 200)
+        self.assertEqual(cab['Content-Type'], 'text/htdl; charset=utf-8')
+        self.assertEqual(cab['Cache-Control'], 'no-store')
+        texto = corpo.decode('utf-8')
+        self.assertIn('href="../receitas/pao-de-queijo.htdl"', texto)
+        self.assertIn('value="pão de queijo"', texto)
+        arquivo = TEMP / 'servida.htdl'
+        arquivo.write_bytes(corpo)
+        self.assertEqual(validar(arquivo)[0], 0)
+
+    def test_mesma_pagina_que_o_comando_buscar(self):
+        _, _, corpo = self.pedir('/v1/busca?q=navegador+privado')
+        rodar('buscar', self.corpus, 'navegador privado')
+        gravada = (self.corpus / '.webassis' / 'busca.htdl').read_bytes()
+        (self.corpus / '.webassis' / 'busca.htdl').unlink()
+        (self.corpus / '.webassis' / 'busca.fs').unlink()
+        self.assertEqual(corpo, gravada)
+
+    def test_segunda_pagina_e_correcao(self):
+        status, _, corpo = self.pedir('/v1/busca?q=navgador')
+        self.assertEqual(status, 200)
+        self.assertIn('Mostrando resultados para', corpo.decode('utf-8'))
+        self.assertEqual(self.pedir('/v1/busca?q=htdl&p=2')[0], 200)
+        self.assertEqual(self.pedir('/v1/busca?q=htdl&p=27')[0], 400)
+
+    def test_folha_e_inicio(self):
+        status, cab, corpo = self.pedir('/v1/folha.fs')
+        self.assertEqual(status, 200)
+        self.assertTrue(corpo.startswith(b'fluxstyle 0.2;'))
+        status, _, corpo = self.pedir('/v1/inicio')
+        self.assertEqual(status, 200)
+        self.assertIn(b'Busca bonita e privada', corpo)
+
+    def test_recusas(self):
+        self.assertEqual(self.pedir('/v1/busca?q=a', {})[0], 403)
+        self.assertEqual(self.pedir('/v1/busca?q=a', {'X-WebAssis-Key': '0' * 64})[0], 403)
+        self.assertEqual(self.pedir('/v1/busca?q=a', {'X-WebAssis-Key': self.chave, 'Origin': 'http://exemplo'})[0], 403)
+        self.assertEqual(self.pedir('/v1/busca?q=a', {'X-WebAssis-Key': self.chave, 'Host': 'localhost'})[0], 400)
+        self.assertEqual(self.pedir('/v1/busca?q=%ZZ')[0], 400)
+        self.assertEqual(self.pedir('/v1/busca?q=-cafe')[0], 400)
+        self.assertEqual(self.pedir('/v1/busca')[0], 400)
+        self.assertEqual(self.pedir('/../catalogo.tsv')[0], 404)
+        self.assertEqual(self.pedir('/v1/busca?q=a', metodo='POST', corpo=b'x')[0], 405)
+
+    def test_cabecalho_grande_demais(self):
+        status, _, _ = self.pedir('/v1/busca?q=a', {'X-WebAssis-Key': self.chave, 'X-Enchimento': 'a' * 5000})
+        self.assertEqual(status, 431)
+
+    def test_zz_nada_de_consulta_no_terminal_nem_no_disco(self):
+        self.pedir('/v1/busca?q=segredinho')
+        nomes = sorted(p.name for p in (self.corpus / '.webassis').iterdir())
+        self.assertEqual(nomes, ['catalogo.tsv', 'frequencias.tsv', 'indice.asix', 'servico', 'vocabulario.tsv'])
+        for p in (self.corpus / '.webassis').iterdir():
+            self.assertNotIn(b'segredinho', p.read_bytes())
+
+
+class ServicoEncerrado(unittest.TestCase):
+    def test_apaga_o_arquivo_ao_parar_e_sem_consulta_na_saida(self):
+        corpus = TEMP / 'servico-curto'
+        shutil.copytree(RAIZ / 'exemplos' / 'corpus', corpus)
+        rodar('indexar', corpus)
+        p = subprocess.Popen([str(WEBASSIS), 'servir', str(corpus), '--por', '1500'],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        arquivo = corpus / '.webassis' / 'servico'
+        for _ in range(100):
+            if arquivo.exists():
+                break
+            time.sleep(0.05)
+        linhas = arquivo.read_text().split('\n')
+        c = http.client.HTTPConnection('127.0.0.1', int(linhas[1]), timeout=5)
+        c.request('GET', '/v1/busca?q=receita+secreta', headers={'X-WebAssis-Key': linhas[2]})
+        self.assertEqual(c.getresponse().status, 200)
+        saida, _ = p.communicate(timeout=20)
+        self.assertEqual(p.returncode, 0)
+        self.assertIn('WebAssis servindo', saida)
+        self.assertNotIn('secreta', saida)
+        self.assertFalse(arquivo.exists())
+
+    def test_sem_indice(self):
+        corpus = TEMP / 'servico-sem-indice'
+        corpus.mkdir()
+        self.assertIn('ainda não foi indexada', rodar('servir', corpus, codigo=1))
 
 
 if __name__ == '__main__':
