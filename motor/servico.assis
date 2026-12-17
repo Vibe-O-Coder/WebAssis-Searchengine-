@@ -1,0 +1,344 @@
+namespace servico;
+import "std/loopback.assis";
+import "std/random.assis";
+import "std/binary.assis";
+import "std/unicode.assis";
+import "std/fs.assis";
+import "std/str.assis";
+import "indice.assis";
+import "pagina.assis";
+import "resultados.assis";
+
+// Serviço local da WebAssis (`webassis servir <pasta>`): HTTP/1.1 só em
+// 127.0.0.1, para o AssisBrowser buscar sem abrir conexão para fora.
+//
+// Rotas (só GET, sem corpo):
+//   /v1/busca?q=<consulta>&p=<página>  página de resultados (HTDL 0.2)
+//   /v1/inicio                         página inicial (HTDL 0.2)
+//   /v1/folha.fs                       folha FluxStyle das duas
+//
+// Proteções, as mesmas do std/searchservice: só loopback; o cabeçalho Host
+// tem de ser exatamente 127.0.0.1:<porta> (contra DNS rebinding); a chave
+// aleatória de 64 dígitos hex vai em X-WebAssis-Key e só quem lê
+// <pasta>/.webassis/servico a conhece; pedido com Origin (vindo de página
+// web) é recusado; cabeçalho até 4 KiB; 2 s por conexão. O caminho do
+// pedido nunca escolhe arquivo: só as três rotas acima existem.
+//
+// Nenhuma consulta é impressa ou gravada. O terminal só mostra o endereço.
+
+public const OK:int=0;
+public const FALHA_PORTA:int=40;
+public const FALHA_CHAVE:int=41;
+public const FALHA_ARQUIVO:int=42;
+public const FALHA_REDE:int=43;
+
+public pure fn limite_cabecalho():int{return 4096;}
+pure fn vagas():int{return 4;}
+pure fn prazo_ms():int{return 2000;}
+
+const BUSCA:int=1;
+const INICIO:int=2;
+const FOLHA:int=3;
+
+/// Arquivo que diz ao navegador onde o serviço está: <pasta>/.webassis/servico.
+public safe fn arquivo_servico(borrow raiz:slice<byte>):String{return indice::arquivo_dados(raiz,utf8("servico"));}
+
+safe fn igual(borrow a:slice<byte>,borrow b:slice<byte>,sem_caixa:bool):bool{
+    if(len(a)!=len(b)){return false;}
+    for(let i:int=0;i<len(a);i++){
+        let c:int=int(a[i]);
+        if(sem_caixa && c>=65 && c<=90){c+=32;}
+        if(c!=int(b[i])){return false;}
+    }
+    return true;
+}
+/// Compara a chave sem sair cedo (o tempo não diz quantos dígitos acertou).
+safe fn mesma_chave(borrow dada:slice<byte>,borrow chave:slice<byte>):bool{
+    if(len(dada)!=len(chave)){return false;}
+    let diferenca:int=0;
+    for(let i:int=0;i<len(chave);i++){diferenca|=int(dada[i])^int(chave[i]);}
+    return diferenca==0;
+}
+pure fn caractere_de_nome(c:int):bool{
+    return (c>=65 && c<=90) || (c>=97 && c<=122) || (c>=48 && c<=57) ||
+        c==33 || (c>=35 && c<=39) || c==42 || c==43 || c==45 || c==46 ||
+        c==94 || c==95 || c==96 || c==124 || c==126;
+}
+safe fn fim_da_linha(borrow dados:slice<byte>,inicio:int):int{
+    for(let i:int=inicio;i<len(dados);i++){
+        if(dados[i]==10){return -1;}
+        if(dados[i]==13){if(i+1<len(dados) && dados[i+1]==10){return i;}return -1;}
+    }
+    return -1;
+}
+/// Fim do cabeçalho (depois de CRLF CRLF) ou -1.
+public safe fn fim_do_cabecalho(borrow dados:slice<byte>):int{
+    for(let i:int=0;i+3<len(dados);i++){
+        if(dados[i]==13 && dados[i+1]==10 && dados[i+2]==13 && dados[i+3]==10){return i+4;}
+    }
+    return -1;
+}
+pure fn hex(c:int):int{
+    if(c>=48 && c<=57){return c-48;}
+    if(c>=97 && c<=102){return c-87;}
+    if(c>=65 && c<=70){return c-55;}
+    return -1;
+}
+
+/// Decodifica um valor de formulário (`+` é espaço, %XX é um byte). false se
+/// houver % mal formado, byte de controle ou UTF-8 inválido.
+public safe fn decodificar(borrow valor:slice<byte>,borrow mut saida:binary::Buffer):bool{
+    saida.clear();
+    let i:int=0;
+    while(i<len(valor)){
+        val c:int=int(valor[i]);
+        if(c==43){saida.push(byte(32));i++;continue;}
+        if(c==37){
+            if(i+2>=len(valor)){return false;}
+            val a:int=hex(int(valor[i+1]));val b:int=hex(int(valor[i+2]));
+            if(a<0 || b<0){return false;}
+            val v:int=a*16+b;
+            if(v<32 || v==127){return false;}
+            saida.push(byte(v));i+=3;continue;
+        }
+        saida.push(byte(c));i++;
+    }
+    return unicode::error(saida.as_slice())<0;
+}
+
+/// Pedido já conferido: rota, consulta decodificada e página.
+public final class Pedido{
+    private let estado:int;
+    private let qual:int;
+    private let pag:int;
+    private own texto:binary::Buffer;
+    fn init(borrow mut self):void{self.texto=new binary::Buffer();self.estado=400;self.pag=1;}
+    fn codigo(borrow self):int{return self.estado;}
+    fn rota(borrow self):int{return self.qual;}
+    fn pagina(borrow self):int{return self.pag;}
+    fn consulta(borrow self):borrow(self) slice<byte>{return self.texto.as_slice();}
+
+    /// Lê a linha de pedido e a rota. Devolve o código HTTP (200 se servir).
+    private fn alvo(borrow mut self,borrow linha:slice<byte>):int{
+        if(len(linha)<14 || !str::starts_with(linha,utf8("GET "))){
+            if(str::starts_with(linha,utf8("POST ")) || str::starts_with(linha,utf8("PUT ")) ||
+               str::starts_with(linha,utf8("DELETE ")) || str::starts_with(linha,utf8("HEAD "))){return 405;}
+            return 400;
+        }
+        if(!str::ends_with(linha,utf8(" HTTP/1.1"))){return 400;}
+        borrow alvo:slice<byte>=slice_of(linha,4,len(linha)-13);
+        for(let i:int=0;i<len(alvo);i++){val c:int=int(alvo[i]);if(c<=32 || c>=127){return 400;}}
+        let interrogacao:int=0;
+        while(interrogacao<len(alvo) && alvo[interrogacao]!='?'){interrogacao++;}
+        borrow caminho:slice<byte>=slice_of(alvo,0,interrogacao);
+        if(igual(caminho,utf8("/v1/folha.fs"),false)){self.qual=FOLHA;return 200;}
+        if(igual(caminho,utf8("/v1/inicio"),false)){self.qual=INICIO;return 200;}
+        if(!igual(caminho,utf8("/v1/busca"),false)){return 404;}
+        self.qual=BUSCA;
+        let tem_q:bool=false;
+        let i:int=interrogacao+1;
+        while(i<len(alvo)){
+            let fim:int=i;while(fim<len(alvo) && alvo[fim]!='&'){fim++;}
+            borrow par:slice<byte>=slice_of(alvo,i,fim-i);
+            if(str::starts_with(par,utf8("q="))){
+                if(tem_q){return 400;}
+                tem_q=true;
+                if(len(par)-2>3*2048 || !decodificar(slice_of(par,2,len(par)-2),self.texto)){return 400;}
+            }else if(str::starts_with(par,utf8("p="))){
+                if(len(par)<3 || len(par)>4){return 400;}
+                let n:int=0;
+                for(let k:int=2;k<len(par);k++){val d:int=int(par[k])-48;if(d<0 || d>9){return 400;}n=n*10+d;}
+                if(n<1 || n>26){return 400;}
+                self.pag=n;
+            }
+            i=fim+1;
+        }
+        if(!tem_q || self.texto.size()==0 || self.texto.size()>2048){return 400;}
+        return 200;
+    }
+
+    /// Confere o cabeçalho inteiro (até o CRLF CRLF) contra host e chave.
+    fn ler(borrow mut self,borrow dados:slice<byte>,borrow host:slice<byte>,borrow chave:slice<byte>):void{
+        self.estado=400;
+        val primeira:int=fim_da_linha(dados,0);
+        if(primeira<0){return;}
+        val rota:int=self.alvo(slice_of(dados,0,primeira));
+        if(rota==405){self.estado=405;return;}
+        let cursor:int=primeira+2;
+        let campos:int=0;
+        let tem_host:bool=false;let tem_chave:bool=false;let chave_ok:bool=false;
+        while(cursor<len(dados)-2){
+            val fim:int=fim_da_linha(dados,cursor);
+            if(fim<=cursor){return;}
+            let dois_pontos:int=cursor;
+            while(dois_pontos<fim && caractere_de_nome(int(dados[dois_pontos]))){dois_pontos++;}
+            if(dois_pontos==cursor || dois_pontos==fim || dados[dois_pontos]!=58){return;}
+            borrow nome:slice<byte>=slice_of(dados,cursor,dois_pontos-cursor);
+            let ini:int=dois_pontos+1;let ate:int=fim;
+            for(let k:int=ini;k<fim;k++){val c:int=int(dados[k]);if(c!=9 && (c<32 || c>126)){return;}}
+            while(ini<ate && (dados[ini]==32 || dados[ini]==9)){ini++;}
+            while(ate>ini && (dados[ate-1]==32 || dados[ate-1]==9)){ate--;}
+            borrow valor:slice<byte>=slice_of(dados,ini,ate-ini);
+            if(igual(nome,utf8("host"),true)){
+                if(tem_host || !igual(valor,host,false)){return;}
+                tem_host=true;
+            }else if(igual(nome,utf8("x-webassis-key"),true)){
+                if(tem_chave){return;}
+                tem_chave=true;chave_ok=mesma_chave(valor,chave);
+            }else if(igual(nome,utf8("origin"),true)){
+                self.estado=403;return;
+            }else if(igual(nome,utf8("content-length"),true)){
+                if(!igual(valor,utf8("0"),false)){return;}
+            }else if(igual(nome,utf8("transfer-encoding"),true) || igual(nome,utf8("expect"),true)){
+                return;
+            }
+            cursor=fim+2;
+            campos++;
+            if(campos>32){self.estado=431;return;}
+        }
+        if(!tem_host){return;}
+        if(!tem_chave || !chave_ok){self.estado=403;return;}
+        self.estado=rota;
+    }
+}
+
+safe fn razao(status:int):borrow(static) slice<byte>{
+    if(status==200){return utf8("OK");}
+    if(status==403){return utf8("Forbidden");}
+    if(status==404){return utf8("Not Found");}
+    if(status==405){return utf8("Method Not Allowed");}
+    if(status==408){return utf8("Request Timeout");}
+    if(status==431){return utf8("Request Header Fields Too Large");}
+    if(status==503){return utf8("Service Unavailable");}
+    return utf8("Bad Request");
+}
+
+/// Resposta HTTP completa: status, tipo e corpo.
+public safe fn envelope(borrow mut saida:binary::Buffer,status:int,borrow tipo:slice<byte>,borrow corpo:slice<byte>):void{
+    saida.clear();
+    saida.append(utf8("HTTP/1.1 "));saida.append_int(status);saida.push(byte(32));saida.append(razao(status));
+    saida.append(utf8("\r\nContent-Type: "));saida.append(tipo);
+    saida.append(utf8("\r\nContent-Length: "));saida.append_int(len(corpo));
+    saida.append(utf8("\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\r\n"));
+    saida.append(corpo);
+}
+
+/// Responde a um pedido já conferido (ou com o erro dele).
+public safe fn responder(borrow raiz:slice<byte>,borrow pedido:Pedido,borrow mut saida:binary::Buffer):void{
+    if(pedido.codigo()!=200){
+        envelope(saida,pedido.codigo(),utf8("text/plain; charset=utf-8"),razao(pedido.codigo()));
+        return;
+    }
+    if(pedido.rota()==FOLHA){
+        let folha:String=pagina::folha();
+        envelope(saida,200,utf8("text/fluxstyle; charset=utf-8"),folha.as_slice());
+        return;
+    }
+    if(pedido.rota()==INICIO){
+        own catalogo:indice::Catalogo=new indice::Catalogo(raiz);
+        if(catalogo.status()!=indice::OK){envelope(saida,503,utf8("text/plain; charset=utf-8"),utf8("indice indisponivel"));return;}
+        let fonte:String=pagina::inicio(catalogo.tamanho());
+        envelope(saida,200,utf8("text/htdl; charset=utf-8"),fonte.as_slice());
+        return;
+    }
+    own busca:indice::Busca=new indice::Busca(raiz,pedido.consulta());
+    if(busca.status()==indice::CONSULTA_INVALIDA){envelope(saida,400,utf8("text/plain; charset=utf-8"),utf8("consulta invalida"));return;}
+    if(busca.status()!=indice::OK){envelope(saida,503,utf8("text/plain; charset=utf-8"),utf8("indice indisponivel"));return;}
+    let fonte:String=resultados::montar(raiz,busca,pedido.consulta(),resultados::pagina_valida(busca,pedido.pagina()),utf8("../"),false);
+    envelope(saida,200,utf8("text/htdl; charset=utf-8"),fonte.as_slice());
+}
+
+/// Chave nova de 64 dígitos hex, do gerador seguro do sistema.
+safe fn gerar_chave(borrow mut chave:binary::Buffer):bool{
+    own bruto:*byte=alloc<byte>(32);
+    if(!random::system_fill(bruto,32)){return false;}
+    chave.clear();
+    borrow digitos:slice<byte>=utf8("0123456789abcdef");
+    for(let i:int=0;i<32;i++){
+        val v:int=int(bruto[i]);
+        chave.push(digitos[v>>4]);chave.push(digitos[v&15]);
+    }
+    return true;
+}
+
+/// Atende uma conexão inteira: lê o cabeçalho, responde e fecha.
+safe fn atender(borrow mut servidor:loopback::Server,vaga:int,borrow raiz:slice<byte>,borrow host:slice<byte>,borrow chave:slice<byte>,
+                borrow mut bloco:*byte,borrow mut entrada:binary::Buffer,borrow mut saida:binary::Buffer):void{
+    entrada.clear();
+    val prazo:int=monotonic_ms()+prazo_ms();
+    let fim:int= -1;let status:int=0;
+    while(fim<0 && status==0){
+        if(monotonic_ms()>=prazo){status=408;break;}
+        val lidos:int=servidor.receive(vaga,bloco,1024);
+        if(lidos== -2){servidor.wait(0,10);continue;}
+        if(lidos<=0){servidor.disconnect(vaga);return;}
+        for(let i:int=0;i<lidos;i++){entrada.push(bloco[i]);}
+        fim=fim_do_cabecalho(entrada.as_slice());
+        if(fim<0 && entrada.size()>=limite_cabecalho()){status=431;}
+        else if(fim>limite_cabecalho()){status=431;}
+    }
+    own pedido:Pedido=new Pedido();
+    if(status!=0){envelope(saida,status,utf8("text/plain; charset=utf-8"),razao(status));}
+    else{
+        pedido.ler(entrada.range(0,fim),host,chave);
+        // Corpo não é aceito: bytes depois do cabeçalho tornam o pedido inválido.
+        if(pedido.codigo()==200 && entrada.size()>fim){envelope(saida,400,utf8("text/plain; charset=utf-8"),razao(400));}
+        else{responder(raiz,pedido,saida);}
+    }
+    let enviados:int=0;
+    val prazo_envio:int=monotonic_ms()+prazo_ms();
+    while(enviados<saida.size()){
+        if(monotonic_ms()>=prazo_envio){break;}
+        let n:int=saida.size()-enviados;if(n>len(bloco)){n=len(bloco);}
+        for(let i:int=0;i<n;i++){bloco[i]=saida.get(enviados+i);}
+        val foram:int=servidor.send(vaga,bloco,n);
+        if(foram== -2){servidor.wait(1<<vaga,10);continue;}
+        if(foram<=0){break;}
+        enviados+=foram;
+    }
+    servidor.disconnect(vaga);
+}
+
+/// Serve a pasta até `duracao_ms` passar (0 = até o processo ser encerrado).
+/// `porta` 0 escolhe uma porta livre. Grava <pasta>/.webassis/servico com
+/// "webassis-servico 1", a porta e a chave, e apaga o arquivo ao terminar.
+public safe fn servir(borrow raiz:slice<byte>,porta:int,duracao_ms:int):int{
+    own chave:binary::Buffer=new binary::Buffer();
+    if(!gerar_chave(chave)){return FALHA_CHAVE;}
+    own servidor:loopback::Server=try_new loopback::Server(porta,vagas());
+    if(servidor==null || servidor.port()==0){return FALHA_PORTA;}
+    own host:binary::Buffer=new binary::Buffer();
+    host.append(utf8("127.0.0.1:"));host.append_int(servidor.port());
+    // Troca atômica: quem lê o arquivo nunca vê porta sem chave.
+    own conteudo:binary::Buffer=new binary::Buffer();
+    conteudo.append(utf8("webassis-servico 1\n"));conteudo.append_int(servidor.port());conteudo.push(byte(10));
+    conteudo.append(chave.as_slice());conteudo.push(byte(10));
+    let destino:String=arquivo_servico(raiz);
+    let pendente:String=indice::arquivo_dados(raiz,utf8("servico.pendente"));
+    let pasta:String=indice::pasta_dados(raiz);
+    if(!fs::is_dir(pasta.as_slice()) && !fs::make_dir(pasta.as_slice())){return FALHA_ARQUIVO;}
+    if(!fs::write_binary(pendente.as_slice(),conteudo.as_slice()) || !fs::rename(pendente.as_slice(),destino.as_slice())){return FALHA_ARQUIVO;}
+    let linha:String=new String();
+    linha.push("WebAssis servindo ");linha.push(raiz);linha.push(" em http://");linha.push(host.as_slice());
+    print(linha.as_slice());
+    print("Só este computador acessa; nenhuma consulta é mostrada ou guardada. Ctrl+C para parar.");
+    own bloco:*byte=alloc<byte>(16384);
+    own entrada:binary::Buffer=new binary::Buffer();
+    own saida:binary::Buffer=new binary::Buffer();
+    val inicio:int=monotonic_ms();
+    let codigo:int=OK;
+    while(duracao_ms==0 || monotonic_ms()-inicio<duracao_ms){
+        val pronto:int=servidor.wait(0,50);
+        if(pronto== -1){codigo=FALHA_REDE;break;}
+        if(pronto==0){continue;}
+        for(let k:int=0;k<vagas();k++){
+            val vaga:int=servidor.accept();
+            if(vaga== -1){codigo=FALHA_REDE;break;}
+            if(vaga<0){break;}
+            atender(servidor,vaga,raiz,host.as_slice(),chave.as_slice(),bloco,entrada,saida);
+        }
+        if(codigo!=OK){break;}
+    }
+    fs::remove(destino.as_slice());
+    return codigo;
+}

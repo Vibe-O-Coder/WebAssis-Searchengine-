@@ -54,12 +54,21 @@ jobs:
           ./assisbrowser exemplos/corpus/.webassis/inicio.htdl --png inicio.png
           ./assisbrowser exemplos/corpus/.webassis/busca.htdl --png busca.png
           ./assisbrowser exemplos/corpus/.webassis/busca.htdl --texto
+      # A barra do AssisBrowser busca no serviço local da WebAssis.
+      - name: Busca pela barra do AssisBrowser
+        run: |
+          ./webassis servir exemplos/corpus --por 20000 &
+          for i in $(seq 80); do test -f exemplos/corpus/.webassis/servico && break; sleep 0.1; done
+          ./assisbrowser "pão de queijo" --webassis exemplos/corpus --texto | tee barra.txt
+          grep -q "Pão de queijo mineiro (link)" barra.txt
+          ./assisbrowser "navegador privado" --webassis exemplos/corpus --png barra.png
       - uses: actions/upload-artifact@v4
         with:
           name: paginas-png
           path: |
             inicio.png
             busca.png
+            barra.png
       - uses: actions/upload-artifact@v4
         with:
           name: webassis-windows
@@ -85,3 +94,16 @@ jobs:
           ./webassis.exe buscar exemplos/corpus "pão de queijo" | tee saida.txt
           grep -q "Pão de queijo mineiro" saida.txt
           test -f exemplos/corpus/.webassis/busca.htdl
+      - name: Serviço local no Windows
+        shell: bash
+        run: |
+          ./webassis.exe servir exemplos/corpus --por 8000 > servico.txt &
+          for i in $(seq 80); do test -f exemplos/corpus/.webassis/servico && break; sleep 0.1; done
+          porta=$(sed -n 2p exemplos/corpus/.webassis/servico | tr -d '\r')
+          chave=$(sed -n 3p exemplos/corpus/.webassis/servico | tr -d '\r')
+          curl -sf -H "X-WebAssis-Key: $chave" "http://127.0.0.1:$porta/v1/busca?q=p%C3%A3o+de+queijo" > pagina.htdl
+          grep -q "receitas/pao-de-queijo.htdl" pagina.htdl
+          test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$porta/v1/busca?q=a")" = 403
+          wait
+          cat servico.txt
+          test ! -f exemplos/corpus/.webassis/servico

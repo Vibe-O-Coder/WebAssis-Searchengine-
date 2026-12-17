@@ -1,0 +1,57 @@
+namespace resultados;
+import "corpus.assis";
+import "indice.assis";
+import "pagina.assis";
+
+// Monta a página de resultados de uma busca já feita. O comando `buscar` usa
+// com `imprimir` ligado (resultados também no terminal); o serviço local
+// (`servir`) usa desligado, porque nenhuma consulta pode aparecer no terminal
+// nem em registro.
+
+/// Página de resultados pedida, limitada às que existem (1 se não houver nenhuma).
+public safe fn pagina_valida(borrow busca:indice::Busca,pedida:int):int{
+    val total:int=busca.tamanho();
+    val paginas:int=(total+indice::POR_PAGINA-1)/indice::POR_PAGINA;
+    let atual:int=pedida;
+    if(atual>paginas){atual=paginas;}
+    if(atual<1){atual=1;}
+    return atual;
+}
+
+/// HTDL da página `atual` dos resultados. Os links vão com `prefixo` antes do
+/// caminho no corpus ("../" para quem abre a página de dentro de .webassis/).
+public safe fn montar(borrow raiz:slice<byte>,borrow busca:indice::Busca,borrow consulta:slice<byte>,atual:int,borrow prefixo:slice<byte>,imprimir:bool):String{
+    val total:int=busca.tamanho();
+    val paginas:int=(total+indice::POR_PAGINA-1)/indice::POR_PAGINA;
+    own saida:pagina::Resultados=new pagina::Resultados(busca,consulta,atual);
+    if(imprimir){
+        if(total==0){print("Nenhum resultado.");}
+        else{
+            if(busca.com_correcao()){print("Mostrando resultados para:",busca.corrigida_texto());}
+            if(busca.parcial()){print("Nenhuma página tem todas as palavras; mostrando as que têm pelo menos uma.");}
+            else if(busca.aproximada()){print("Nenhuma página tem essas palavras exatas; mostrando palavras parecidas.");}
+            print(total,"resultado(s), página",atual,"de",paginas);
+        }
+    }
+    val primeiro:int=(atual-1)*indice::POR_PAGINA;
+    for(let i:int=primeiro;i<total && i<primeiro+indice::POR_PAGINA;i++){
+        val r:indice::Resultado=busca.resultado(i);
+        borrow caminho:slice<byte>=busca.caminho(r.numero);
+        let completo:String=new String();completo.push(raiz);completo.push("/");completo.push(caminho);
+        own pag:corpus::Pagina=new corpus::Pagina(completo.as_slice());
+        // A página pode ter mudado depois da indexação: sem texto, sem trecho.
+        borrow texto:slice<byte>=pag.texto();
+        if(imprimir){
+            print("");
+            let linha:String=new String();linha.push_int(i+1);linha.push(". ");linha.push(busca.titulo(r.numero));
+            print(linha.as_slice());
+            print("  ",caminho);
+            if(len(texto)>0){
+                let t:String=pagina::trecho_texto(busca.alvos(),texto,busca.titulo(r.numero));
+                print("  ",t.as_slice());
+            }
+        }
+        saida.acrescentar(busca.alvos(),caminho,busca.titulo(r.numero),prefixo,texto);
+    }
+    return saida.terminar(atual,total,busca.paginas_no_indice());
+}

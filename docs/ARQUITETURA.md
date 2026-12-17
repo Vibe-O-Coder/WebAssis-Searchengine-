@@ -3,7 +3,7 @@
 Fase 6 do roadmap do ecossistema:
 busca bonita como o Google e privada como o DuckDuckGo.
 
-## O que existe (0.6)
+## O que existe (0.7)
 
 ```
 pasta/*.htdl ──corpus──▶ título + cabeçalhos + links + texto ──radicais──▶ fluxo de radicais ──searchindex──▶ indice.asix
@@ -75,6 +75,17 @@ consulta ──radicais──▶ grupos ──▶ Index.query (todas → parecid
 - **Trecho**: ~240 bytes em volta da primeira frase ou palavra cujo radical casou,
   pulando o primeiro cabeçalho quando ele repete o título; as palavras que
   casaram, na forma da página, vão em `<div type="strong">`.
+- **Serviço local** (`motor/servico.assis`, `webassis servir`): HTTP/1.1 em
+  `127.0.0.1` sobre `std/loopback` (a mesma camada de sockets do
+  `std/searchservice`, com as mesmas proteções: `Host` exato, chave em
+  cabeçalho comparada sem sair cedo, `Origin` recusado, cabeçalho até 4 KiB,
+  2 s por conexão, sem corpo). Não usa o `POST /v1/search` do
+  `std/searchservice` porque ele devolve só número, pontuação e posição do
+  índice cru; a WebAssis precisa do BM25 com título, cabeçalhos e links, da
+  correção e do trecho, então serve a página pronta (`motor/resultados.assis`,
+  o mesmo código do `buscar`). Uma conexão por vez, até 4 na fila; nenhuma
+  consulta vai para o terminal ou para o disco. `<pasta>/.webassis/servico`
+  (troca atômica, apagado ao parar) diz porta e chave ao AssisBrowser.
 - **Páginas**: HTDL 0.2, sem scripts. Só links relativos com `[A-Za-z0-9._/-]`;
   outros caminhos aparecem sem link (o HTDL recusa espaço em `href`).
 
@@ -105,12 +116,13 @@ consulta ──radicais──▶ grupos ──▶ Index.query (todas → parecid
 
 ## Próximas etapas
 
-1. **Serviço local** (`webassis servir`): `std/searchservice` já atende
-   `POST /v1/search` em loopback com chave; falta responder com a página HTDL
-   e o AssisBrowser abrir `http://127.0.0.1` só para esse serviço.
-2. **Integração no AssisBrowser**: barra de endereço com busca padrão
-   WebAssis (Google e DuckDuckGo como opções explícitas, sem fallback
-   silencioso, doc 08 dos rascunhos HTDL), formulário de busca funcionando.
+1. **Serviço local** (`webassis servir`): feito na 0.7.
+2. **Integração no AssisBrowser**: feita no AssisBrowser 0.7.0. Texto da barra
+   vira busca na WebAssis (padrão); `--busca google|duckduckgo` só por
+   escolha, sem troca silenciosa, e recusados enquanto a rede do navegador
+   estiver desligada. Enter na caixa da página de resultados busca de novo.
+   Falta: paginação com links (`&p=`) e lembrar o mecanismo e a pasta numa
+   configuração do navegador em vez de opções de linha de comando.
 3. **Relevância**: radicais, prefixo e BM25 vieram na 0.2; frase e exclusão,
    na 0.3; peso dos cabeçalhos, na 0.4; correção de grafia, na 0.5; texto
    dos links que chegam, na 0.6.
